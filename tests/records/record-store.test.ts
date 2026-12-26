@@ -43,12 +43,20 @@ describe.each<[string, () => Promise<RecordStore>]>([
     expect(await store.token()).toBe('t');
   });
 
+  test('undecided files are remembered', async () => {
+    expect(await store.undecided()).toEqual([]);
+    await store.setUndecided(['a', 'b']);
+    await store.setUndecided(['b']);
+    expect(await store.undecided()).toEqual(['b']);
+  });
+
   test('clear forgets records, renames and token', async () => {
     await store.put(rec('a.md', 'h'));
     await store.addRename({ from: 'a', to: 'b' });
     await store.setToken('t');
+    await store.setUndecided(['a']);
     await store.clear();
-    expect([await store.all(), await store.renames(), await store.token()]).toEqual([[], [], null]);
+    expect([await store.all(), await store.renames(), await store.token(), await store.undecided()]).toEqual([[], [], null, []]);
   });
 });
 

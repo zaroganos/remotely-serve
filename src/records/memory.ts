@@ -5,6 +5,7 @@ export class MemoryRecords implements RecordStore {
   #records = new Map<string, FileRecord>();
   #renames: Rename[] = [];
   #token: string | null = null;
+  #undecided: string[] = [];
 
   async all(): Promise<FileRecord[]> {
     return [...this.#records.values()].map((r) => ({ ...r }));
@@ -25,6 +26,7 @@ export class MemoryRecords implements RecordStore {
     this.#records.clear();
     this.#renames = [];
     this.#token = null;
+    this.#undecided = [];
   }
   async renames(): Promise<Rename[]> {
     return [...this.#renames];
@@ -41,5 +43,11 @@ export class MemoryRecords implements RecordStore {
   }
   async setToken(token: string | null): Promise<void> {
     this.#token = token;
+  }
+  async undecided(): Promise<string[]> {
+    return [...this.#undecided];
+  }
+  async setUndecided(keys: string[]): Promise<void> {
+    this.#undecided = [...keys];
   }
 }

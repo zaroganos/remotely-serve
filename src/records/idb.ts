@@ -4,7 +4,7 @@ import type { FileRecord, RecordStore, Rename } from '../core/types.ts';
 interface Schema extends DBSchema {
   records: { key: string; value: FileRecord };
   renames: { key: number; value: Rename };
-  state: { key: 'token'; value: string };
+  state: { key: 'token' | 'undecided'; value: string | string[] };
 }
 
 /** Records kept in IndexedDB. Each vault has its own database, so one can't be mistaken for another. */
@@ -48,10 +48,14 @@ export async function openIdbRecords(vaultId: string): Promise<RecordStore> {
       }
       await tx.done;
     },
-    token: async () => (await db.get('state', 'token')) ?? null,
+    token: async () => ((await db.get('state', 'token')) as string | undefined) ?? null,
     async setToken(token) {
       if (token === null) await db.delete('state', 'token');
       else await db.put('state', token, 'token');
+    },
+    undecided: async () => ((await db.get('state', 'undecided')) as string[] | undefined) ?? [],
+    async setUndecided(keys) {
+      await db.put('state', keys, 'undecided');
     },
   };
 }
