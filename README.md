@@ -2,7 +2,7 @@
 
 An Obsidian plugin that keeps your vault in step across devices through your own Nextcloud. It carries on from [Remotely Save](https://github.com/remotely-save/remotely-save), which has had no commits since November 2024.
 
-**Status: design stage. There is nothing to install yet.**
+**Status: early development. There is nothing to install yet.**
 
 What it aims for:
 
@@ -15,6 +15,13 @@ Nextcloud comes first. Other storage may follow.
 
 - [Design](docs/superpowers/specs/2026-12-25-remotely-serve-v1-design.md)
 - [What was wrong with WebDAV sync in Remotely Save 0.5.25](docs/webdav-audit-findings.md)
+
+## Development
+
+The sync logic is written and tested; the Nextcloud and Obsidian parts are not there yet.
+
+- `npm test` runs everything, including 2,000 random histories in the simulator (`npm run sim` runs 50,000).
+- `node scripts/check-real-notes.ts <vault> <daily-notes folder> <template file>` tries the merging on a real vault. It only reads, and prints only counts.
 
 ## License
 
