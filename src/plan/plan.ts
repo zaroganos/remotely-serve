@@ -97,6 +97,7 @@ function settleMoves(
     if (there?.fileId === record.fileId && !remote.has(to)) {
       moves.push({ do: 'move-remote', from, to, ifMatch: there.etag });
       rekey(remote, from, to);
+      whereIs.set(record.fileId, to);
     } else if (whereIs.get(record.fileId) === to) moves.push({ do: 'rekey', from, to });
     else return false;
     rekey(records, from, to);
@@ -104,7 +105,7 @@ function settleMoves(
   };
   const followThere = (from: string, record: FileRecord): boolean => {
     const to = whereIs.get(record.fileId);
-    if (to === undefined || to === from || !remote.has(to) || remote.has(from)) return false;
+    if (to === undefined || to === from) return false;
     if (records.has(to) || local.has(to) || !local.has(from)) return false;
     moves.push({ do: 'move-local', from, to });
     rekey(local, from, to);
