@@ -1,0 +1,12 @@
+Remotely Serve
+Copyright 2026 zaroganos
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project continues the work of Remotely Save by fyears and contributors
+(https://github.com/remotely-save/remotely-save). Only code from its
+Apache-2.0 licensed folders is used. Nothing is taken from its `pro/` folder.
+
+It also draws on ideas from Sync Engine by Hesperus and contributors
+(https://github.com/hesprs/sync-engine), MIT License. Any file that includes
+code from it says so and carries its copyright notice.
