@@ -43,6 +43,28 @@ describe.each<[string, () => Promise<RecordStore>]>([
     expect(await store.token()).toBe('t');
   });
 
+  test('a started upload is remembered, follows a rename, and is forgotten with the file', async () => {
+    const sent = { key: 'a', hash: 'h', localHash: 'l', base: 'text' };
+    await store.putSent(sent);
+    await store.rekey('a', 'b');
+    expect(await store.sent()).toEqual([{ ...sent, key: 'b' }]);
+    await store.remove('b');
+    expect(await store.sent()).toEqual([]);
+    await store.putSent(sent);
+    await store.removeSent('a');
+    expect(await store.sent()).toEqual([]);
+  });
+
+  test('an arriving file is remembered until it is forgotten or cleared', async () => {
+    await store.putArriving(rec('a', 'h'));
+    expect(await store.arriving()).toEqual([rec('a', 'h')]);
+    await store.removeArriving('a');
+    expect(await store.arriving()).toEqual([]);
+    await store.putArriving(rec('a', 'h'));
+    await store.clear();
+    expect(await store.arriving()).toEqual([]);
+  });
+
   test('undecided files are remembered', async () => {
     expect(await store.undecided()).toEqual([]);
     await store.setUndecided(['a', 'b']);

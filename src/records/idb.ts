@@ -1,8 +1,10 @@
 import { openDB, type DBSchema } from 'idb';
-import type { FileRecord, RecordStore, Rename } from '../core/types.ts';
+import type { Arrival, FileRecord, RecordStore, Rename, Sent } from '../core/types.ts';
 
 interface Schema extends DBSchema {
   records: { key: string; value: FileRecord };
+  sent: { key: string; value: Sent };
+  arriving: { key: string; value: Arrival };
   renames: { key: number; value: Rename };
   state: { key: 'token' | 'undecided'; value: string | string[] };
 }
@@ -12,6 +14,8 @@ export async function openIdbRecords(vaultId: string): Promise<RecordStore> {
   const db = await openDB<Schema>(`remotely-serve:${vaultId}`, 1, {
     upgrade(database) {
       database.createObjectStore('records', { keyPath: 'key' });
+      database.createObjectStore('sent', { keyPath: 'key' });
+      database.createObjectStore('arriving', { keyPath: 'key' });
       database.createObjectStore('renames', { autoIncrement: true });
       database.createObjectStore('state');
     },
@@ -22,16 +26,33 @@ export async function openIdbRecords(vaultId: string): Promise<RecordStore> {
     async put(record) {
       await db.put('records', record);
     },
-    remove: (key) => db.delete('records', key),
-    async rekey(from, to) {
-      const tx = db.transaction('records', 'readwrite');
-      const record = await tx.store.get(from);
-      if (record) await Promise.all([tx.store.delete(from), tx.store.put({ ...record, key: to })]);
+    async remove(key) {
+      const tx = db.transaction(['records', 'sent'], 'readwrite');
+      await Promise.all([tx.objectStore('records').delete(key), tx.objectStore('sent').delete(key)]);
       await tx.done;
     },
+    async rekey(from, to) {
+      const tx = db.transaction(['records', 'sent'], 'readwrite');
+      const [records, sent] = [tx.objectStore('records'), tx.objectStore('sent')];
+      const [record, upload] = await Promise.all([records.get(from), sent.get(from)]);
+      if (record) await Promise.all([records.delete(from), records.put({ ...record, key: to })]);
+      if (upload) await Promise.all([sent.delete(from), sent.put({ ...upload, key: to })]);
+      await tx.done;
+    },
+    sent: () => db.getAll('sent'),
+    async putSent(sent) {
+      await db.put('sent', sent);
+    },
+    removeSent: (key) => db.delete('sent', key),
+    arriving: () => db.getAll('arriving'),
+    async putArriving(arrival) {
+      await db.put('arriving', arrival);
+    },
+    removeArriving: (key) => db.delete('arriving', key),
     async clear() {
-      const tx = db.transaction(['records', 'renames', 'state'], 'readwrite');
-      await Promise.all([tx.objectStore('records').clear(), tx.objectStore('renames').clear(), tx.objectStore('state').clear()]);
+      const stores = ['records', 'sent', 'arriving', 'renames', 'state'] as const;
+      const tx = db.transaction(stores, 'readwrite');
+      await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
       await tx.done;
     },
     renames: () => db.getAll('renames'),

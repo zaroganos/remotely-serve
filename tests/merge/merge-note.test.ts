@@ -64,6 +64,11 @@ describe('with a common ancestor', () => {
     expect(text.split('\n').filter((l) => l === HEAD)).toHaveLength(1);
     expect(text).toBe([HEAD, LAPTOP, 'a1', 'b', LAPTOP, 'other', OTHER, 'a', 'b', END].join('\n'));
   });
+  test('a clash block that starts with a divider keeps all its text', () => {
+    const halfResolved = [HEAD, '---', 'precious', '---', OTHER, 'two', END].join('\n');
+    const { text } = merge('old', halfResolved, 'three');
+    for (const line of ['precious', 'two', 'three']) expect(text.split('\n')).toContain(line);
+  });
   test('line endings alone are not a change', () => {
     expect(merge('a\nb', 'a\r\nb', 'a\nb')).toEqual({ text: 'a\nb', clashed: false });
     expect(merge('a\nb\nc', 'a1\r\nb\r\nc', 'a\nb\nc1').text).toBe('a1\nb\nc1');
@@ -110,6 +115,13 @@ describe('properties', () => {
     const { text, clashed } = merge(base, local, '---\nmood: bad\ntags: b\n---\nx');
     expect({ text, clashed }).toEqual({ clashed: true, text: `---\nmood: bad\ntags: b\n---\n${HEAD}\n${LAPTOP}\nmood: good\n${END}\nx` });
     expect(merge(base, local, text)).toEqual({ text, clashed: false });
+  });
+  test('two properties that clash at once are not repeated when merged again', () => {
+    const two = '---\nmood: ok\nrain: no\n---\nx';
+    const local = '---\nmood: good\nrain: some\n---\nx';
+    const { text } = merge(two, local, '---\nmood: bad\nrain: lots\n---\nx');
+    expect(merge(two, local, text)).toEqual({ text, clashed: false });
+    expect(merge(two, `${local}\nmore`, text).text.split('\n').filter((l) => l === HEAD)).toHaveLength(1);
   });
   test('an edit beats a removal', () => {
     expect(merge(base, '---\ntags: a\n---\nx', '---\nmood: bad\ntags: a\n---\nx').text).toBe('---\nmood: bad\ntags: a\n---\nx');

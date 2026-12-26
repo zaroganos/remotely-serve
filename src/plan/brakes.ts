@@ -88,6 +88,6 @@ function holdLargeDeletes(actions: Action[], recordCount: number, answers: Answe
   return actions.flatMap((action): Action[] => {
     if (held.has(action)) return [];
     if (!isDelete(action) || choice.get(action.key) !== 'bring-back') return [action];
-    return [action.do === 'delete-remote' ? { do: 'download', key: action.key, expectHash: null } : { do: 'upload', key: action.key, ifMatch: null }];
+    return [action.do === 'delete-remote' ? { do: 'download', key: action.key, expectHash: null, bringBack: true } : { do: 'upload', key: action.key, ifMatch: null }];
   });
 }

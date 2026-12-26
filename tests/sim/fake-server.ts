@@ -19,6 +19,8 @@ interface Stored {
 export class FakeServer {
   files = new Map<string, Stored>();
   exists = true;
+  /** Some servers do. */
+  movesChangeEtag = false;
   requests = 0;
   #counter = 0;
 
@@ -66,7 +68,7 @@ export class FakeServer {
           check(from, ifMatch);
           check(to, null);
           next('move');
-          const entry = { ...stored.entry, key: to };
+          const entry = { ...stored.entry, key: to, ...(this.movesChangeEtag ? { etag: next('etag') } : {}) };
           this.files.delete(from);
           this.files.set(to, { bytes: stored.bytes, entry });
           return { ...entry };

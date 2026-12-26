@@ -1,7 +1,7 @@
 import { SyncError } from '../core/errors.ts';
 import { sha256 } from '../core/hash.ts';
 import { conflictName, isMergeable } from '../core/keys.ts';
-import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Storage } from '../core/types.ts';
+import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage } from '../core/types.ts';
 import { mergeNote } from '../merge/merge-note.ts';
 import { applyBrakes, type Answer, type Question } from '../plan/brakes.ts';
 import { makePlan, splitRenames, type Action, type Notice } from '../plan/plan.ts';
@@ -57,11 +57,13 @@ class Round {
   readonly #report: SyncReport;
   readonly #surprising: Set<string>;
   readonly #records = new Map<string, FileRecord>();
+  readonly #sent = new Map<string, Sent>();
   readonly #movedEtags = new Map<string, string>();
   /** Names a move should have settled and didn't. The rest of the plan counted on it. */
   readonly #notMoved = new Set<string>();
   #renames: Rename[] = [];
   #again = false;
+  #incomplete = false;
 
   constructor(deps: SyncDeps, answers: Answer[], report: SyncReport, surprising: Set<string>) {
     this.#deps = deps;
@@ -74,15 +76,17 @@ class Round {
     const { storage, files, records } = this.#deps;
     let token: string;
     let remote: RemoteEntry[] | null;
-    const known = await records.all();
-    for (const record of known) this.#records.set(record.key, record);
+    for (const record of await records.all()) this.#records.set(record.key, record);
+    for (const sent of await records.sent()) this.#sent.set(sent.key, sent);
     // A rename says nothing about a file that was never synced. Kept, it could be taken for a later file of that name.
     const renames = splitRenames(await records.renames(), this.#records);
     for (const rename of renames.others) await records.removeRename(rename);
     this.#renames = renames.of;
     const undecided = await records.undecided();
-    const { local, unreadable } = await this.#scan();
+    let local: LocalEntry[];
+    let unreadable: string[];
     try {
+      ({ local, unreadable } = await this.#scan());
       token = await storage.changeToken();
       if (first && this.#answers.length === 0 && token === (await records.token()) && this.#nothingChangedHere(local)) return 'nothing-changed';
       remote = await storage.list();
@@ -91,21 +95,36 @@ class Round {
       return 'stopped';
     }
 
+    const known = [...this.#records.values()];
     const plan = makePlan({ local, remote: remote ?? [], records: known, renames: this.#renames, caseInsensitive: files.caseInsensitive });
     const { actions, questions } = applyBrakes(plan, { local, remote, records: known, undecided }, this.#answers);
     this.#report.questions = questions;
-    this.#report.notices = plan.notices;
-    await records.setUndecided(questions.flatMap((q) => (q.ask === 'only-here' ? q.keys : [])));
+    const cameBack = new Set(plan.notices.filter((n) => n.about === 'edit-beat-delete').map((n) => n.key));
+    const nameClashes = plan.notices.filter((n) => n.about !== 'edit-beat-delete');
+    this.#report.notices = [...this.#report.notices.filter((n) => n.about === 'edit-beat-delete'), ...nameClashes];
+    // While the server looks empty we can't tell what is only here, so an earlier question stays open.
+    if (!questions.some((q) => q.ask === 'server-empty')) {
+      await records.setUndecided(questions.flatMap((q) => (q.ask === 'only-here' ? q.keys : [])));
+    }
 
     const skip = new Set([...unreadable, ...local.map((f) => f.key).filter((key) => files.beingTyped(key))]);
-    const allowed = without(actions, skip);
-    for (const action of allowed) {
+    for (const action of without(actions, skip)) {
+      const names = 'from' in action ? [action.from, action.to] : [action.key];
       if (!('from' in action) && this.#notMoved.has(action.key)) continue;
-      if (!(await this.#attempt(action))) return 'stopped';
+      if (names.some((key) => files.beingTyped(key))) {
+        this.#incomplete = true;
+        for (const key of names) this.#notMoved.add(key);
+        continue;
+      }
+      const result = await this.#attempt(action);
+      if (result === 'stop') return 'stopped';
+      if (result === 'done' && !('from' in action) && cameBack.has(action.key) && this.#records.has(action.key)) {
+        this.#report.notices.push({ key: action.key, about: 'edit-beat-delete' });
+      }
     }
 
     if (this.#again || plan.deferred) return 'again';
-    if (skip.size || questions.length || this.#report.errors.length) return 'incomplete';
+    if (this.#incomplete || skip.size || questions.length || nameClashes.length || this.#report.errors.length) return 'incomplete';
     for (const rename of this.#renames) await records.removeRename(rename);
     await records.setToken(token);
     return 'settled';
@@ -116,9 +135,19 @@ class Round {
     const { files, records } = this.#deps;
     const local: LocalEntry[] = [];
     const unreadable: string[] = [];
-    for (const stat of await files.list()) {
+    const arriving = new Map((await records.arriving()).map((r) => [r.key, r]));
+    const stats = await files.list();
+    const here = new Set(stats.map((stat) => stat.key));
+    for (const { key, movedFrom } of arriving.values()) {
+      if (movedFrom === undefined) continue;
+      if (here.has(key) && !here.has(movedFrom) && !this.#records.has(key)) await this.#rekey(movedFrom, key);
+      arriving.delete(key);
+      await records.removeArriving(key);
+    }
+    for (const stat of stats) {
       const record = this.#records.get(stat.key);
-      if (record && record.size === stat.size && record.mtime === stat.mtime && !this.#surprising.has(stat.key)) {
+      const arrival = arriving.get(stat.key);
+      if (!arrival && record && record.size === stat.size && record.mtime === stat.mtime && !this.#surprising.has(stat.key)) {
         local.push({ ...stat, hash: record.hash });
         continue;
       }
@@ -126,7 +155,13 @@ class Round {
         const read = await files.read(stat.key);
         const hash = await sha256(read.bytes);
         local.push({ ...read.stat, hash });
-        if (record?.hash === hash) await records.put({ ...record, size: read.stat.size, mtime: read.stat.mtime });
+        // An arrival that was written, but not recorded before the app died, is recorded now.
+        const known = arrival?.hash === hash ? arrival : record?.hash === hash ? record : undefined;
+        if (known) {
+          const refreshed = { ...known, size: read.stat.size, mtime: read.stat.mtime };
+          this.#records.set(stat.key, refreshed);
+          await records.put(refreshed);
+        }
       } catch (error) {
         // Still listed, so that it doesn't look deleted.
         local.push({ ...stat, hash: '' });
@@ -134,6 +169,7 @@ class Round {
         this.#report.errors.push(asSyncError(error));
       }
     }
+    for (const key of arriving.keys()) await records.removeArriving(key);
     return { local, unreadable };
   }
 
@@ -141,22 +177,21 @@ class Round {
     return this.#renames.length === 0 && local.length === this.#records.size && local.every((f) => this.#records.get(f.key)?.hash === f.hash);
   }
 
-  /** Returns `false` when the whole sync has to stop. */
-  async #attempt(action: Action): Promise<boolean> {
+  async #attempt(action: Action): Promise<'done' | 'failed' | 'stop'> {
     try {
       await this.#act(action);
       this.#report.done.push(action);
-      return true;
+      return 'done';
     } catch (error) {
       const problem = asSyncError(error);
       if ('from' in action) this.#notMoved.add(action.from).add(action.to);
       if (problem.code === 'changed' || problem.code === 'not-found') {
         this.#again = true;
         for (const key of 'from' in action ? [action.from, action.to] : [action.key]) this.#surprising.add(key);
-        return true;
+        return 'failed';
       }
       this.#report.errors.push(problem);
-      return problem.code !== 'sign-in' && problem.code !== 'offline';
+      return problem.code === 'sign-in' || problem.code === 'offline' ? 'stop' : 'failed';
     }
   }
 
@@ -166,22 +201,23 @@ class Round {
       case 'upload': {
         const { bytes, stat } = await files.read(action.key);
         const ifMatch = action.ifMatch === null ? null : (this.#movedEtags.get(action.key) ?? action.ifMatch);
-        await this.#remember(bytes, stat, await storage.write(action.key, bytes, { mtime: stat.mtime, ifMatch }));
+        const mine = { hash: await sha256(bytes), text: decode(action.key, bytes) };
+        await this.#remember(bytes, stat, await this.#send(action.key, bytes, mine, { mtime: stat.mtime, ifMatch }));
         return;
       }
       case 'download':
-        await this.#download(action.key, action.expectHash);
+        await this.#download(action.key, action.expectHash, action.bringBack ?? false);
         return;
       case 'reconcile':
         await this.#reconcile(action.key);
         return;
       case 'delete-remote':
         await storage.delete(action.key, { ifMatch: action.ifMatch });
-        await records.remove(action.key);
+        await this.#forget(action.key);
         return;
       case 'delete-local':
         await files.trash(action.key, { expectHash: action.expectHash });
-        await records.remove(action.key);
+        await this.#forget(action.key);
         return;
       case 'move-remote': {
         const entry = await storage.move(action.from, action.to, { ifMatch: action.ifMatch });
@@ -189,21 +225,59 @@ class Round {
         await this.#rekey(action.from, action.to, action.ifMatch, entry.etag);
         return;
       }
-      case 'move-local':
+      case 'move-local': {
+        const record = this.#records.get(action.from);
+        if (record) await records.putArriving({ ...record, key: action.to, movedFrom: action.from });
         await files.move(action.from, action.to);
         await this.#rekey(action.from, action.to);
+        await records.removeArriving(action.to);
         return;
+      }
       case 'rekey':
         await this.#rekey(action.from, action.to);
         return;
       case 'forget':
-        await records.remove(action.key);
+        await this.#forget(action.key);
     }
+  }
+
+  async #forget(key: string): Promise<void> {
+    this.#records.delete(key);
+    this.#sent.delete(key);
+    await this.#deps.records.remove(key);
+  }
+
+  /** Writes to the server, noting first what is sent and what this device had, in case the reply never comes. */
+  async #send(
+    key: string,
+    bytes: Uint8Array,
+    mine: { hash: string; text: string | null },
+    options: { mtime: number; ifMatch: string | null },
+  ): Promise<RemoteEntry> {
+    const sent: Sent = { key, hash: await sha256(bytes), localHash: mine.hash, base: mine.text };
+    this.#sent.set(key, sent);
+    await this.#deps.records.putSent(sent);
+    return this.#deps.storage.write(key, bytes, options);
+  }
+
+  /** Whether this device had exactly this text, so whatever happened here since comes after it. */
+  #seenHere(key: string, serverHash: string): boolean {
+    const own = this.#ownUpload(key, serverHash);
+    return this.#records.get(key)?.hash === serverHash || (own !== undefined && own.localHash === own.hash);
+  }
+
+  /** The upload from this device that the server's version is, if it is one. */
+  #ownUpload(key: string, serverHash: string): Sent | undefined {
+    const sent = this.#sent.get(key);
+    return sent?.hash === serverHash ? sent : undefined;
   }
 
   /** Moves a record. If moving gave the file a new ETag, that alone must not look like an edit. */
   async #rekey(from: string, to: string, etagBefore?: string, etagAfter?: string): Promise<void> {
     const { records } = this.#deps;
+    const sent = this.#sent.get(from);
+    this.#sent.delete(from);
+    if (sent) this.#sent.set(to, { ...sent, key: to });
     const record = this.#records.get(from);
     if (record) {
       const moved = { ...record, key: to };
@@ -218,32 +292,47 @@ class Round {
     this.#renames = done.others;
   }
 
-  async #download(key: string, expectHash: string | null): Promise<void> {
-    const { bytes, entry } = await this.#deps.storage.read(key);
+  async #download(key: string, expectHash: string | null, bringBack: boolean): Promise<void> {
+    const theirs = await this.#deps.storage.read(key);
+    const { bytes, entry } = theirs;
+    const hash = await sha256(bytes);
+    if (expectHash !== null && this.#ownUpload(key, hash)) return this.#reconcile(key, theirs);
+    const sameFile = (this.#records.get(key)?.fileId ?? entry.fileId) === entry.fileId;
+    if (expectHash === null && !bringBack && sameFile && this.#seenHere(key, hash)) {
+      // Deleted here, and not edited elsewhere after all.
+      await this.#deps.storage.delete(key, { ifMatch: entry.etag });
+      return this.#forget(key);
+    }
     if (expectHash !== null) {
       const now = await this.#deps.files.read(key);
       if ((await sha256(now.bytes)) !== expectHash) throw new SyncError('changed', `${key} was edited during the sync`, key);
-      if ((await sha256(bytes)) === expectHash) return this.#remember(now.bytes, now.stat, entry);
+      if (hash === expectHash) return this.#remember(now.bytes, now.stat, entry);
       await this.#deps.files.keepOldVersion(key, now.bytes);
     }
-    await this.#remember(bytes, await this.#deps.files.write(key, bytes, { mtime: entry.mtime, expectHash }), entry);
+    await this.#receive(bytes, entry, expectHash);
   }
 
-  async #reconcile(key: string): Promise<void> {
+  async #reconcile(key: string, read?: { bytes: Uint8Array; entry: RemoteEntry }): Promise<void> {
     const { storage, files, deviceName, templates, formatTime } = this.#deps;
     const mine = await files.read(key);
-    const theirs = await storage.read(key);
+    const theirs = read ?? (await storage.read(key));
     const myHash = await sha256(mine.bytes);
-    if (myHash === (await sha256(theirs.bytes))) return this.#remember(mine.bytes, mine.stat, theirs.entry);
+    const theirHash = await sha256(theirs.bytes);
+    if (myHash === theirHash) return this.#remember(mine.bytes, mine.stat, theirs.entry);
 
     const myText = decode(key, mine.bytes);
+    if (this.#seenHere(key, theirHash)) {
+      const entry = await this.#send(key, mine.bytes, { hash: myHash, text: myText }, { mtime: mine.stat.mtime, ifMatch: theirs.entry.etag });
+      return this.#remember(mine.bytes, mine.stat, entry);
+    }
     const theirText = decode(key, theirs.bytes);
     if (myText === null || theirText === null) return this.#keepBothFiles(key, mine, theirs, myHash);
 
     const record = this.#records.get(key);
+    const own = this.#ownUpload(key, theirHash);
     const { text, clashed } = mergeNote({
-      base: record?.base ?? null,
-      local: { text: myText, label: `On ${deviceName}, ${formatTime(mine.stat.mtime)}`, untouched: !record && files.untouched(key) },
+      base: own ? own.base : (record?.base ?? null),
+      local: { text: myText, label: `On ${deviceName}, ${formatTime(mine.stat.mtime)}`, untouched: !record && !own && files.untouched(key) },
       remote: { text: theirText, label: `On another device, ${formatTime(theirs.entry.mtime)}`, untouched: false },
       templates: await templates(),
     });
@@ -252,7 +341,7 @@ class Round {
 
     // The server first: if this stops halfway, the next sync finds both versions in the server's copy.
     if (text !== myText) await files.keepOldVersion(key, mine.bytes);
-    const entry = text === theirText ? theirs.entry : await storage.write(key, merged, { mtime, ifMatch: theirs.entry.etag });
+    const entry = text === theirText ? theirs.entry : await this.#send(key, merged, { hash: myHash, text: myText }, { mtime, ifMatch: theirs.entry.etag });
     const stat = text === myText ? mine.stat : await files.write(key, merged, { mtime, expectHash: myHash });
     await this.#remember(merged, stat, entry);
     if (clashed) this.#noteClash(key);
@@ -265,17 +354,17 @@ class Round {
     theirs: { bytes: Uint8Array; entry: RemoteEntry },
     myHash: string,
   ): Promise<void> {
-    const { storage, files } = this.#deps;
+    const { files } = this.#deps;
     const mineWins = mine.stat.mtime >= theirs.entry.mtime;
     const loser = mineWins ? { bytes: theirs.bytes, mtime: theirs.entry.mtime } : { bytes: mine.bytes, mtime: mine.stat.mtime };
     await this.#saveCopy(key, loser.bytes, loser.mtime);
     if (mineWins) {
-      const entry = await storage.write(key, mine.bytes, { mtime: mine.stat.mtime, ifMatch: theirs.entry.etag });
+      const sent = { hash: myHash, text: decode(key, mine.bytes) };
+      const entry = await this.#send(key, mine.bytes, sent, { mtime: mine.stat.mtime, ifMatch: theirs.entry.etag });
       await this.#remember(mine.bytes, mine.stat, entry);
     } else {
       await files.keepOldVersion(key, mine.bytes);
-      const stat = await files.write(key, theirs.bytes, { mtime: theirs.entry.mtime, expectHash: myHash });
-      await this.#remember(theirs.bytes, stat, theirs.entry);
+      await this.#receive(theirs.bytes, theirs.entry, myHash);
     }
     this.#noteClash(key);
     this.#again = true; // to upload the copy
@@ -299,19 +388,26 @@ class Round {
     }
   }
 
-  async #remember(bytes: Uint8Array, stat: LocalStat, entry: RemoteEntry): Promise<void> {
-    const record: FileRecord = {
-      key: entry.key,
-      hash: await sha256(bytes),
-      size: stat.size,
-      mtime: stat.mtime,
-      etag: entry.etag,
-      fileId: entry.fileId,
-      base: decode(entry.key, bytes),
-    };
-    this.#records.set(record.key, record);
-    await this.#deps.records.put(record);
+  /** Writes the server's version here, noting it first in case the app dies before it is recorded. */
+  async #receive(bytes: Uint8Array, entry: RemoteEntry, expectHash: string | null): Promise<void> {
+    const { files, records } = this.#deps;
+    await records.putArriving(await recordOf(bytes, { size: bytes.length, mtime: entry.mtime }, entry));
+    const stat = await files.write(entry.key, bytes, { mtime: entry.mtime, expectHash });
+    await this.#remember(bytes, stat, entry);
+    await records.removeArriving(entry.key);
   }
+
+  async #remember(bytes: Uint8Array, stat: LocalStat, entry: RemoteEntry): Promise<void> {
+    const record = await recordOf(bytes, stat, entry);
+    this.#records.set(record.key, record);
+    this.#sent.delete(record.key);
+    await this.#deps.records.put(record);
+    await this.#deps.records.removeSent(record.key);
+  }
+}
+
+async function recordOf(bytes: Uint8Array, { size, mtime }: { size: number; mtime: number }, entry: RemoteEntry): Promise<FileRecord> {
+  return { key: entry.key, hash: await sha256(bytes), size, mtime, etag: entry.etag, fileId: entry.fileId, base: decode(entry.key, bytes) };
 }
 
 /** Leaves out actions on some files, and every step of a rename that touches one of them. */

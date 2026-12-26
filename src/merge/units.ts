@@ -54,7 +54,8 @@ function splitProperties(lines: string[]): Property[] {
   return properties;
 }
 
-function splitBody(lines: string[]): string[] {
+/** Splits text that has no properties. */
+export function splitBody(lines: string[]): string[] {
   const units: string[] = [];
   for (let start = 0; start < lines.length; ) {
     const end = unitEnd(lines, start);

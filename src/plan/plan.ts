@@ -3,7 +3,8 @@ import type { FileRecord, LocalEntry, RemoteEntry, Rename } from '../core/types.
 export type Action =
   /** `ifMatch: null` means the file must not exist on the server yet. */
   | { do: 'upload'; key: string; ifMatch: string | null }
-  | { do: 'download'; key: string; expectHash: string | null }
+  /** `bringBack`: the person asked for a file they had deleted. */
+  | { do: 'download'; key: string; expectHash: string | null; bringBack?: true }
   /** Both sides have their own version. */
   | { do: 'reconcile'; key: string }
   | { do: 'delete-remote'; key: string; ifMatch: string }
@@ -90,46 +91,72 @@ function settleMoves(
   const moves: Move[] = [];
   const whereIs = new Map([...remote.values()].map((entry) => [entry.fileId, entry.key]));
 
-  const followHere = (from: string, to: string): boolean => {
+  const followHere = (chain: RenameChain): boolean => {
+    const { from, to } = chain;
     const record = records.get(from);
-    if (!record || records.has(to) || !local.has(to)) return false;
+    if (!record) return false;
+    const at = whereIs.get(record.fileId);
+    if (at !== undefined && at !== from && chain.names.has(at) && !records.has(at)) {
+      // The server did an earlier rename, but its reply was lost.
+      moves.push({ do: 'rekey', from, to: at });
+      rekey(records, from, at);
+      chain.from = at;
+      return true;
+    }
     const there = remote.get(from);
-    if (there?.fileId === record.fileId && !remote.has(to)) {
-      moves.push({ do: 'move-remote', from, to, ifMatch: there.etag });
-      rekey(remote, from, to);
-      whereIs.set(record.fileId, to);
-    } else if (whereIs.get(record.fileId) === to) moves.push({ do: 'rekey', from, to });
-    else return false;
+    if (chain.ended || to === from || records.has(to) || !local.has(to)) return false;
+    if (!there || at !== from || remote.has(to)) return false;
+    moves.push({ do: 'move-remote', from, to, ifMatch: there.etag });
+    rekey(remote, from, to);
+    whereIs.set(record.fileId, to);
     rekey(records, from, to);
     return true;
   };
   const followThere = (from: string, record: FileRecord): boolean => {
     const to = whereIs.get(record.fileId);
     if (to === undefined || to === from) return false;
-    if (records.has(to) || local.has(to) || !local.has(from)) return false;
-    moves.push({ do: 'move-local', from, to });
-    rekey(local, from, to);
+    if (records.has(to)) return false;
+    if (local.has(from) && !local.has(to)) {
+      moves.push({ do: 'move-local', from, to });
+      rekey(local, from, to);
+    } else if (!local.has(from) && local.get(to)?.hash === record.hash) moves.push({ do: 'rekey', from, to });
+    else return false;
     rekey(records, from, to);
     return true;
   };
 
   // One rename can make room for another, so keep going until nothing more can move.
-  const renamedHere = [...collapse(renames)];
-  while (renamedHere.some(([to, from]) => followHere(from, to)));
+  const chains = followRenames(renames);
+  while (chains.some(followHere));
   while ([...records].some(([from, record]) => followThere(from, record)));
   return moves;
 }
 
-/** Turns a history of renames into "is now called" → "was called at the last sync". */
-function collapse(renames: Rename[]): Map<string, string> {
-  const wasCalled = new Map<string, string>();
+interface RenameChain {
+  /** The file's name at the last sync. */
+  from: string;
+  to: string;
+  /** Every name it has had since. */
+  names: Set<string>;
+  /** Another file has taken its last name since, so it is gone. */
+  ended: boolean;
+}
+
+/** Follows each renamed file through all its names. */
+function followRenames(renames: Rename[]): RenameChain[] {
+  const chains: RenameChain[] = [];
+  const current = new Map<string, RenameChain>();
   for (const { from, to } of renames) {
-    const original = wasCalled.get(from) ?? from;
-    wasCalled.delete(from);
-    if (original === to) wasCalled.delete(to);
-    else wasCalled.set(to, original);
+    let chain = current.get(from);
+    if (!chain) chains.push((chain = { from, to, names: new Set(), ended: false }));
+    current.delete(from);
+    const previous = current.get(to);
+    if (previous) previous.ended = true;
+    chain.to = to;
+    chain.names.add(to);
+    current.set(to, chain);
   }
-  return wasCalled;
+  return chains;
 }
 
 /** Splits renames into those of a file that was called one of `names` at the last sync, and the rest. */

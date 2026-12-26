@@ -1,6 +1,6 @@
 import { diff3Merge, diffComm } from 'node-diff3';
 import { contains } from './contains.ts';
-import { CLASH_END, CLASH_START, isBlock, joinNote, splitNote, type NoteParts, type Property } from './units.ts';
+import { CLASH_END, CLASH_START, isBlock, joinNote, splitBody, splitNote, type NoteParts, type Property } from './units.ts';
 import { mergeWords } from './words.ts';
 
 export interface Version {
@@ -54,8 +54,8 @@ export function mergeNote({ base, local, remote, templates }: MergeInput): Merge
   const properties = mergeProperties(baseParts?.properties ?? null, mineParts.properties, theirParts.properties);
 
   // After an interrupted sync the server's note may already hold this clash.
-  const bodyText = body.units.join('\n');
-  const newClashes = properties.clashes.filter((text) => !bodyText.includes(`:==\n${text}\n==⚠`));
+  const inClashes = ['', ...opened(body.units.filter(isClash)), ''].join('\n');
+  const newClashes = properties.clashes.filter((text) => !inClashes.includes(`\n${text}\n`));
   const clash = newClashes.length ? [CLASH_START, clashLabel(local.label), ...newClashes, CLASH_END] : [];
 
   const text = joinNote({ properties: properties.merged, body: [...clash, ...body.units] });
@@ -97,7 +97,7 @@ function mergeBodies(
 }
 
 /** The same units, with clash blocks opened up, so the versions inside can be compared. */
-const opened = (units: string[]): string[] => units.flatMap((u) => (isClash(u) ? splitNote(u.slice(CLASH_START.length + 1, -CLASH_END.length - 1)).body : [u]));
+const opened = (units: string[]): string[] => units.flatMap((u) => (isClash(u) ? splitBody(u.slice(CLASH_START.length + 1, -CLASH_END.length - 1).split('\n')) : [u]));
 const isClash = (unit: string): boolean => unit.startsWith(`${CLASH_START}\n`) && unit.endsWith(`\n${CLASH_END}`);
 
 const isBlank = (units: string[]): boolean => units.every((unit) => unit.trim() === '');

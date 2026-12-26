@@ -8,7 +8,7 @@ const NAMES = ['a.md', 'b.md', 'dir/a.md', 'dir/c.md', 'day.md', 'x.md', 'draw.c
 const TEMPLATE = '# Day\n#### Morning\n- [ ] \n#### Evening\n- [ ] \n';
 const DAY = 86_400_000;
 
-const EDITS = ['add-line', 'change-word', 'extend-line', 'replace-line', 'remove-line', 'tick'] as const;
+const EDITS = ['add-line', 'change-word', 'extend-line', 'replace-line', 'remove-line', 'tick', 'set-property'] as const;
 type Edit = { how: (typeof EDITS)[number]; at: number };
 
 /** Something a person does on a device. `file` and `at` pick from whatever is there at that moment. */
@@ -26,7 +26,8 @@ export type Trouble =
 
 export type Step =
   | { device: number; act: Act }
-  | { device: number; sync: Trouble | null }
+  /** `typing` picks a file someone is typing in. `other` answers what was asked last time the less usual way. */
+  | { device: number; sync: Trouble | null; typing?: number; other?: boolean }
   | { device: number; lose: 'records' };
 
 export interface Outcome {
@@ -35,18 +36,35 @@ export interface Outcome {
   owed: string[];
   devices: FakeDevice[];
   server: FakeServer;
+  /** The first device's files, before everything synced in peace. */
+  before: Map<string, string>;
 }
+
+export interface Options {
+  /** Leave out the final syncs. */
+  stopThere?: boolean;
+  /** Start with a file nobody touches, so the vault never becomes empty. */
+  anchor?: boolean;
+  movesChangeEtag?: boolean;
+}
+
+const ANCHOR = 'anchor.md';
 
 class Crash extends Error {}
 
 const wordsIn = (text: string): Set<string> => new Set(text.match(/\bw\d+\b/g) ?? []);
 const count = (text: string, word: string): number => text.match(new RegExp(`\\b${word}\\b`, 'g'))?.length ?? 0;
 
-/** Plays a history on three devices, then lets everything sync in peace, unless told to stop there. */
-export async function runHistory(steps: Step[], stopThere = false): Promise<Outcome> {
+/** Plays a history on three devices, then lets everything sync in peace. */
+export async function runHistory(steps: Step[], options: Options = {}): Promise<Outcome> {
   const server = new FakeServer();
+  server.movesChangeEtag = options.movesChangeEtag ?? false;
   const devices = [new FakeDevice('Laptop'), new FakeDevice('Phone', -DAY), new FakeDevice('Tablet', DAY)];
   for (const device of devices.slice(0, 2)) device.templates = [TEMPLATE];
+  const asked = new Map<FakeDevice, Question[]>();
+  /** Files somebody just asked to move to the trash. They won't type in those at the same moment. */
+  const trashing = new Set<string>();
+  if (options.anchor) for (const device of devices) device.create(ANCHOR, 'anchor');
   const owed = new Set<string>();
   let words = 0;
   const word = (): string => {
@@ -57,15 +75,17 @@ export async function runHistory(steps: Step[], stopThere = false): Promise<Outc
 
   const change = (device: FakeDevice, key: string, edit: (text: string) => string): void => {
     const before = device.text(key);
-    device.type(key, edit);
+    // The tablet writes Windows line endings.
+    device.type(key, (text) => (device.name === 'Tablet' ? edit(text.replaceAll('\r\n', '\n')).replaceAll('\n', '\r\n') : edit(text)));
     const after = device.text(key);
     // A clash can hold a word twice. Two people may each remove one copy, so removing any copy counts.
     for (const w of wordsIn(before)) if (count(after, w) < count(before, w)) owed.delete(w);
   };
 
   const act = async (device: FakeDevice, what: Act): Promise<void> => {
-    const keys = [...device.files.keys()].sort();
+    const keys = [...device.files.keys()].filter((key) => key !== ANCHOR).sort();
     const pick = 'file' in what ? keys[what.file % keys.length] : undefined;
+    if (pick !== undefined && trashing.has(pick)) return;
     switch (what.do) {
       case 'create': {
         const name = NAMES[what.name % NAMES.length] ?? '';
@@ -92,7 +112,15 @@ export async function runHistory(steps: Step[], stopThere = false): Promise<Outc
     }
   };
 
-  const sync = async (device: FakeDevice, trouble: Trouble | null): Promise<void> => {
+  const otherAnswer = (device: FakeDevice, question: Question): Answer => {
+    if (question.ask === 'large-delete') return { to: 'large-delete', choice: 'bring-back', keys: question.keys };
+    if (question.ask === 'server-empty') return answer(question);
+    for (const key of question.keys) trashing.add(key);
+    for (const key of question.keys) if (device.files.has(key)) for (const w of wordsIn(device.text(key))) owed.delete(w);
+    return { to: 'only-here', choice: 'trash', keys: question.keys };
+  };
+
+  const sync = async (device: FakeDevice, { sync: trouble, typing, other }: Extract<Step, { sync: unknown }>): Promise<void> => {
     const faults: Faults = {};
     if (trouble?.kind === 'fails') faults.failBefore = (n) => n === trouble.request;
     if (trouble?.kind === 'reply-lost') faults.loseReplyAfter = (n) => n === trouble.request;
@@ -101,23 +129,28 @@ export async function runHistory(steps: Step[], stopThere = false): Promise<Outc
       if (trouble?.kind === 'person' && n === trouble.operation) void act(device, trouble.act);
     };
     try {
-      await device.sync(server.client(faults));
+      if (typing !== undefined) for (const key of [...device.files.keys()].slice(typing, typing + 1)) device.typing.add(key);
+      const answers = other ? (asked.get(device) ?? []).map((q) => otherAnswer(device, q)) : [];
+      asked.set(device, (await device.sync(server.client(faults), answers)).questions);
     } catch (error) {
       if (!(error instanceof Crash)) throw error;
     } finally {
       device.onOperation = undefined;
+      device.typing.clear();
+      trashing.clear();
     }
   };
 
   for (const step of steps) {
     const device = devices[step.device % devices.length] as FakeDevice;
     if ('act' in step) await act(device, step.act);
-    else if ('sync' in step) await sync(device, step.sync);
+    else if ('sync' in step) await sync(device, step);
     else device.records = new MemoryRecords();
   }
 
+  const before = devices[0]?.contents() ?? new Map<string, string>();
   let settled = false;
-  for (let i = 0; i < 12 && !settled && !stopThere; i++) {
+  for (let i = 0; i < 12 && !settled && !options.stopThere; i++) {
     settled = true;
     for (const device of devices) {
       let report = await device.sync(server.client());
@@ -125,7 +158,7 @@ export async function runHistory(steps: Step[], stopThere = false): Promise<Outc
       if (report.outcome !== 'nothing-changed') settled = false;
     }
   }
-  return { settled, owed: [...owed], devices, server };
+  return { settled, owed: [...owed], devices, server, before };
 }
 
 function answer(question: Question): Answer {
@@ -164,6 +197,19 @@ function applyEdit(text: string, { how, at }: Edit, word: () => string): string 
       break;
     case 'tick':
       lines[i] = line.replace('[ ]', '[x]');
+      break;
+    case 'set-property': {
+      const name = ['mood', 'rain', 'tags'][at % 3] ?? '';
+      const value = name === 'tags' ? `tags:\n  - ${word()}` : `${name}: ${word()}`;
+      const close = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
+      if (close === -1) lines.unshift('---', value, '---');
+      else {
+        const old = lines.findIndex((l, n) => n < close && l.startsWith(`${name}:`));
+        const length = old === -1 ? 0 : lines.slice(old + 1, close).findIndex((l) => !/^\s/.test(l));
+        if (old === -1) lines.splice(close, 0, value);
+        else lines.splice(old, length === -1 ? close - old : length + 1, value);
+      }
+    }
   }
   return lines.join('\n');
 }
@@ -190,7 +236,8 @@ const troubleArbitrary: fc.Arbitrary<Trouble | null> = fc.oneof(
 const device = fc.nat({ max: 2 });
 export const stepArbitrary: fc.Arbitrary<Step> = fc.oneof(
   { weight: 10, arbitrary: fc.record({ device, act: actArbitrary }) },
-  { weight: 9, arbitrary: fc.record({ device, sync: troubleArbitrary }) },
+  { weight: 8, arbitrary: fc.record({ device, sync: troubleArbitrary }) },
+  { weight: 2, arbitrary: fc.record({ device, sync: troubleArbitrary, typing: small, other: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ device, lose: fc.constant('records' as const) }) },
 );
 
@@ -206,5 +253,26 @@ export function brokenPromises({ settled, owed, devices, server }: Outcome): str
   }
   const everything = wordsIn([...there.values()].join('\n'));
   for (const w of owed) if (!everything.has(w)) broken.push(`${w} was lost`);
+  return broken;
+}
+
+/** The same history with only the first device's owner doing anything, and its records never lost. */
+export function oneEditor(steps: Step[]): Step[] {
+  return steps.flatMap((step): Step[] => {
+    if ('act' in step) return [{ ...step, device: 0 }];
+    if ('lose' in step) return [];
+    const someoneElse = step.device !== 0 && step.sync?.kind === 'person';
+    return [{ device: step.device, sync: someoneElse ? null : step.sync, ...(step.typing === undefined ? {} : { typing: step.typing }) }];
+  });
+}
+
+/** With one editor there is nothing to merge: everyone must end up with exactly the editor's files. */
+export function differsFromEditor({ settled, before, devices, server }: Outcome): string[] {
+  const broken = settled ? [] : ['still not settled after 12 rounds'];
+  for (const [name, files] of [['server', server.contents()], ...devices.map((d) => [d.name, d.contents()])] as [string, Map<string, string>][]) {
+    for (const key of new Set([...files.keys(), ...before.keys()])) {
+      if (files.get(key) !== before.get(key)) broken.push(`${key} on ${name}: ${JSON.stringify([before.get(key), files.get(key)])}`);
+    }
+  }
   return broken;
 }

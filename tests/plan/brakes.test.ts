@@ -57,7 +57,7 @@ describe('large deletes', () => {
   });
   test('"bring back" restores them on the side they went missing from', () => {
     const answer: Answer = { to: 'large-delete', choice: 'bring-back', keys: gone };
-    expect(run({ local: here(left), remote: there(all), records: recorded(all) }, [answer]).actions).toEqual(gone.map((key) => ({ do: 'download', key, expectHash: null })));
+    expect(run({ local: here(left), remote: there(all), records: recorded(all) }, [answer]).actions).toEqual(gone.map((key) => ({ do: 'download', key, expectHash: null, bringBack: true })));
     expect(run({ local: here(all), remote: there(left), records: recorded(all) }, [answer]).actions).toEqual(gone.map((key) => ({ do: 'upload', key, ifMatch: null })));
   });
   test('more files deleted after the answer was given are asked about again', () => {

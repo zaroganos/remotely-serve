@@ -56,6 +56,12 @@ describe('renames', () => {
   test('a move whose reply was lost only updates the record', () => {
     expect(plan({ local: [L('b', 'h')], remote: [R('b', 'e', '1')], records: known, renames: aToB }).actions).toEqual([{ do: 'rekey', from: 'a', to: 'b' }]);
   });
+  test('a file that has the same new name on both sides only updates the record', () => {
+    expect(plan({ local: [L('b', 'h')], remote: [R('b', 'e2', '1')], records: known }).actions).toEqual([
+      { do: 'rekey', from: 'a', to: 'b' },
+      { do: 'download', key: 'b', expectHash: 'h' },
+    ]);
+  });
   test('chained renames act as one', () => {
     expect(plan({ local: [L('c', 'h')], remote: [R('a', 'e', '1')], records: known, renames: [...aToB, { from: 'b', to: 'c' }] }).actions).toEqual([
       { do: 'move-remote', from: 'a', to: 'c', ifMatch: 'e' },
@@ -63,6 +69,22 @@ describe('renames', () => {
   });
   test('renamed there and back again is no rename', () => {
     expect(plan({ local: [L('a', 'h')], remote: [R('a', 'e', '1')], records: known, renames: [...aToB, { from: 'b', to: 'a' }] }).actions).toEqual([]);
+  });
+  test('a move whose reply was lost, and then something else happened to the file', () => {
+    const there = [R('b', 'e', '1')];
+    const more = (from: string, to: string) => [...aToB, { from, to }];
+    expect(plan({ remote: there, records: known, renames: aToB }).actions).toEqual([
+      { do: 'rekey', from: 'a', to: 'b' },
+      { do: 'delete-remote', key: 'b', ifMatch: 'e' },
+    ]);
+    expect(plan({ local: [L('c', 'h')], remote: there, records: known, renames: more('b', 'c') }).actions).toEqual([
+      { do: 'rekey', from: 'a', to: 'b' },
+      { do: 'move-remote', from: 'b', to: 'c', ifMatch: 'e' },
+    ]);
+    expect(plan({ local: [L('a', 'h')], remote: there, records: known, renames: more('b', 'a') }).actions).toEqual([
+      { do: 'rekey', from: 'a', to: 'b' },
+      { do: 'move-remote', from: 'b', to: 'a', ifMatch: 'e' },
+    ]);
   });
   test('renamed, then deleted, is a delete', () => {
     expect(kinds({ remote: [R('a', 'e', '1')], records: known, renames: aToB })).toEqual(['delete-remote']);

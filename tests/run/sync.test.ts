@@ -189,6 +189,21 @@ describe('trouble', () => {
     expectSame({ 'n.md': 'two' });
   });
 
+  test('a note someone starts typing in during the sync is left alone from then on', async () => {
+    for (const key of ['1.md', '2.md']) await share(key, 'one');
+    for (const key of ['1.md', '2.md']) b.type(key, () => 'two');
+    await b.sync(server.client());
+    a.onOperation = (n) => {
+      if (n === 3) a.typing.add('2.md');
+    };
+    expect((await a.sync(server.client())).outcome).toBe('partial');
+    a.onOperation = undefined;
+    expect([a.text('1.md'), a.text('2.md')]).toEqual(['two', 'one']);
+    a.typing.clear();
+    await settle();
+    expectSame({ '1.md': 'two', '2.md': 'two' });
+  });
+
   test('a renamed note being typed in is not deleted on the server', async () => {
     await share('n.md', 'one');
     await a.rename('n.md', 'm.md');
@@ -273,6 +288,40 @@ describe('trouble', () => {
     await a.sync(server.client());
     expect(a.kept).toEqual([{ key: 'n.md', text: 'one' }]);
   });
+
+  test('a version replaced by a merge or by another canvas is kept first', async () => {
+    await share('n.md', 'top\n\nend');
+    await share('c.canvas', 'old');
+    a.type('n.md', (t) => t.replace('top', 'mine'));
+    a.type('c.canvas', () => 'mine');
+    b.type('n.md', (t) => t.replace('end', 'yours'));
+    b.type('c.canvas', () => 'yours');
+    await b.sync(server.client());
+    await a.sync(server.client());
+    expect(a.kept).toEqual([{ key: 'c.canvas', text: 'mine' }, { key: 'n.md', text: 'mine\n\nend' }]);
+  });
+
+  test('a file that failed to list here is not treated as deleted', async () => {
+    const { SyncError } = await import('../../src/core/errors.ts');
+    await share('n.md', 'one');
+    a.list = async () => {
+      throw new SyncError('unknown', 'disk trouble');
+    };
+    expect(await a.sync(server.client())).toMatchObject({ outcome: 'partial', done: [], errors: [{ code: 'unknown' }] });
+    expect(server.contents().size).toBe(1);
+  });
+
+  test('a server that gives moved files a new ETag causes no extra work', async () => {
+    server.movesChangeEtag = true;
+    await share('n.md', 'one');
+    await a.rename('n.md', 'm.md');
+    a.type('m.md', () => 'two');
+    const report = await a.sync(server.client());
+    expect(report).toMatchObject({ outcome: 'done', clashes: [] });
+    expect(report.done.map((x) => x.do)).toEqual(['move-remote', 'upload']);
+    await settle();
+    expectSame({ 'm.md': 'two' });
+  });
 });
 
 describe('files that cannot be merged', () => {
@@ -315,6 +364,42 @@ describe('questions', () => {
     await b.sync(server.client(), [{ to: 'only-here', choice: 'trash', keys: ['left-over.md'] }]);
     await settle();
     expectSame({ 'n.md': 'one' });
+  });
+
+  test('files waiting for that answer are still waiting after the server folder was briefly empty', async () => {
+    await share('n.md', 'one');
+    b.records = new (b.records.constructor as new () => typeof b.records)();
+    b.create('left-over.md', 'deleted elsewhere?');
+    await b.sync(server.client());
+    const files = server.files;
+    server.files = new Map();
+    expect((await b.sync(server.client())).questions).toEqual([{ ask: 'server-empty' }]);
+    server.files = files;
+    expect((await b.sync(server.client())).questions).toEqual([{ ask: 'only-here', keys: ['left-over.md'] }]);
+    expect([...server.contents().keys()]).toEqual(['n.md']);
+  });
+
+  test('files held because their names clash keep being reported', async () => {
+    await share('Note.md', 'one');
+    server.client().write('note.md', new Uint8Array(), { mtime: 1, ifMatch: null });
+    const mac = new FakeDevice('Mac');
+    Object.assign(mac, { caseInsensitive: true });
+    for (let i = 0; i < 3; i++) {
+      const report = await mac.sync(server.client());
+      expect(report.outcome).toBe('partial');
+      expect(report.notices.map((n) => n.key)).toEqual(['Note.md', 'note.md']);
+    }
+  });
+
+  test('a file that came back is reported, even if the sync needed another round', async () => {
+    await share('n.md', 'one');
+    await share('c.canvas', 'old');
+    a.type('n.md', () => 'edited');
+    a.type('c.canvas', () => 'mine');
+    await a.sync(server.client());
+    b.remove('n.md');
+    b.type('c.canvas', () => 'yours');
+    expect((await b.sync(server.client())).notices).toEqual([{ key: 'n.md', about: 'edit-beat-delete' }]);
   });
 
   test('a server folder that vanished stops the sync until answered', async () => {

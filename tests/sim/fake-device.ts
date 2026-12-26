@@ -116,7 +116,7 @@ export class FakeDevice implements LocalFiles {
   #watched(records: RecordStore): RecordStore {
     return new Proxy(records, {
       get: (target, name: keyof RecordStore) => (...args: never[]) => {
-        if (/^(put|remove|rekey|removeRename|set)/.test(name)) this.#operation();
+        if (/^(put|remove|rekey|set)/.test(name)) this.#operation();
         return (target[name] as (...a: never[]) => unknown).apply(target, args);
       },
     });

@@ -28,6 +28,26 @@ export interface FileRecord {
   base: string | null;
 }
 
+/**
+ * An upload that was started. If its reply never comes, this is how the device recognises its own work later, instead
+ * of taking it for someone else's edit.
+ */
+export interface Sent {
+  key: string;
+  /** Of what was sent. */
+  hash: string;
+  /** Of what this device had at that moment. Differs from `hash` when a merge was sent. */
+  localHash: string;
+  /** The text this device had at that moment, for files that can be merged. */
+  base: string | null;
+}
+
+/** The record a file will have once it has been written or moved here. */
+export interface Arrival extends FileRecord {
+  /** Set when the file is being moved here from another name. */
+  movedFrom?: string;
+}
+
 export interface Rename {
   from: string;
   to: string;
@@ -52,8 +72,9 @@ export interface LocalStat {
   mtime: number;
 }
 
-/** This device's vault. */
+/** This device's vault. Every method throws `SyncError`. */
 export interface LocalFiles {
+  /** The complete listing, or a throw. A file missing from it counts as deleted. */
   list(): Promise<LocalStat[]>;
   read(key: string): Promise<{ bytes: Uint8Array; stat: LocalStat }>;
   /** `expectHash: null` means the file must not exist yet. Throws `changed` when the condition fails. */
@@ -73,8 +94,17 @@ export interface LocalFiles {
 export interface RecordStore {
   all(): Promise<FileRecord[]>;
   put(record: FileRecord): Promise<void>;
+  /** Forgets a file: its record and its `Sent`. */
   remove(key: string): Promise<void>;
+  /** Moves both the record and the `Sent`. */
   rekey(from: string, to: string): Promise<void>;
+  sent(): Promise<Sent[]>;
+  putSent(sent: Sent): Promise<void>;
+  removeSent(key: string): Promise<void>;
+  /** Files about to be written or moved here. If the app dies in between, a file that did arrive is recognised. */
+  arriving(): Promise<Arrival[]>;
+  putArriving(arrival: Arrival): Promise<void>;
+  removeArriving(key: string): Promise<void>;
   clear(): Promise<void>;
   /** Renames made on this device that the server doesn't know about yet, oldest first. */
   renames(): Promise<Rename[]>;
