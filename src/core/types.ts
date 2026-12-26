@@ -1,0 +1,86 @@
+/** Vault paths are "keys": `/`-separated, no leading slash, Unicode NFC. Keys name files, never folders. */
+
+export interface LocalEntry {
+  key: string;
+  size: number;
+  mtime: number;
+  hash: string;
+}
+
+export interface RemoteEntry {
+  key: string;
+  etag: string;
+  /** Stays the same when the file is renamed or moved on the server. */
+  fileId: string;
+  size: number;
+  mtime: number;
+}
+
+/** What this device remembers about a file from its last successful sync. */
+export interface FileRecord {
+  key: string;
+  hash: string;
+  size: number;
+  mtime: number;
+  etag: string;
+  fileId: string;
+  /** The text both sides had, for files that can be merged. */
+  base: string | null;
+}
+
+export interface Rename {
+  from: string;
+  to: string;
+}
+
+/** The server side. Every method throws `SyncError`. */
+export interface Storage {
+  /** Differs whenever anything inside has changed. */
+  changeToken(): Promise<string>;
+  /** The complete listing, or a throw; never part of it. `null` means the folder doesn't exist. */
+  list(): Promise<RemoteEntry[] | null>;
+  read(key: string): Promise<{ bytes: Uint8Array; entry: RemoteEntry }>;
+  /** `ifMatch: null` means the file must not exist yet. Throws `changed` when the condition fails. */
+  write(key: string, bytes: Uint8Array, options: { mtime: number; ifMatch: string | null }): Promise<RemoteEntry>;
+  move(from: string, to: string, options: { ifMatch: string }): Promise<RemoteEntry>;
+  delete(key: string, options: { ifMatch: string }): Promise<void>;
+}
+
+export interface LocalStat {
+  key: string;
+  size: number;
+  mtime: number;
+}
+
+/** This device's vault. */
+export interface LocalFiles {
+  list(): Promise<LocalStat[]>;
+  read(key: string): Promise<{ bytes: Uint8Array; stat: LocalStat }>;
+  /** `expectHash: null` means the file must not exist yet. Throws `changed` when the condition fails. */
+  write(key: string, bytes: Uint8Array, options: { mtime: number; expectHash: string | null }): Promise<LocalStat>;
+  move(from: string, to: string): Promise<void>;
+  trash(key: string, options: { expectHash: string }): Promise<void>;
+  /** Puts a version in the safety store before it is overwritten. */
+  keepOldVersion(key: string, bytes: Uint8Array): Promise<void>;
+  /** Created on this device, with nothing typed in it since. */
+  untouched(key: string): boolean;
+  /** Typed in within the last few seconds. */
+  beingTyped(key: string): boolean;
+  readonly caseInsensitive: boolean;
+}
+
+/** This device's memory of the last sync. */
+export interface RecordStore {
+  all(): Promise<FileRecord[]>;
+  put(record: FileRecord): Promise<void>;
+  remove(key: string): Promise<void>;
+  rekey(from: string, to: string): Promise<void>;
+  clear(): Promise<void>;
+  /** Renames made on this device that the server doesn't know about yet, oldest first. */
+  renames(): Promise<Rename[]>;
+  addRename(rename: Rename): Promise<void>;
+  removeRename(rename: Rename): Promise<void>;
+  /** The server's change token after the last clean sync. */
+  token(): Promise<string | null>;
+  setToken(token: string | null): Promise<void>;
+}

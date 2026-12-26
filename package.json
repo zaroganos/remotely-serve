@@ -1,0 +1,24 @@
+{
+  "name": "remotely-serve",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Obsidian vault sync through your own Nextcloud.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "check": "tsc --noEmit",
+    "sim": "SIM_RUNS=50000 vitest run tests/sim/simulator.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "fake-indexeddb": "6.2",
+    "fast-check": "5.0",
+    "typescript": "7.1",
+    "vitest": "5.1"
+  },
+  "dependencies": {
+    "idb": "8.0",
+    "node-diff3": "4.0"
+  }
+}
