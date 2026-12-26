@@ -28,18 +28,24 @@ export interface FileRecord {
   base: string | null;
 }
 
-/**
- * An upload that was started. If its reply never comes, this is how the device recognises its own work later, instead
- * of taking it for someone else's edit.
- */
-export interface Sent {
-  key: string;
+/** An upload that was started. */
+export interface Upload {
   /** Of what was sent. */
   hash: string;
   /** Of what this device had at that moment. Differs from `hash` when a merge was sent. */
   localHash: string;
   /** The text this device had at that moment, for files that can be merged. */
   base: string | null;
+}
+
+/**
+ * Uploads of a file that haven't been confirmed. If a reply never comes, this is how the device recognises its own work
+ * later, instead of taking it for someone else's edit.
+ */
+export interface Sent {
+  key: string;
+  /** The newest last. Before it, the one the server is known to have, if any. */
+  uploads: Upload[];
 }
 
 /** The record a file will have once it has been written or moved here. */

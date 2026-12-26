@@ -44,7 +44,7 @@ describe.each<[string, () => Promise<RecordStore>]>([
   });
 
   test('a started upload is remembered, follows a rename, and is forgotten with the file', async () => {
-    const sent = { key: 'a', hash: 'h', localHash: 'l', base: 'text' };
+    const sent = { key: 'a', uploads: [{ hash: 'h', localHash: 'l', base: 'text' }] };
     await store.putSent(sent);
     await store.rekey('a', 'b');
     expect(await store.sent()).toEqual([{ ...sent, key: 'b' }]);

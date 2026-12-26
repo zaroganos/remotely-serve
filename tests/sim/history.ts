@@ -62,7 +62,7 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
   const devices = [new FakeDevice('Laptop'), new FakeDevice('Phone', -DAY), new FakeDevice('Tablet', DAY)];
   for (const device of devices.slice(0, 2)) device.templates = [TEMPLATE];
   const asked = new Map<FakeDevice, Question[]>();
-  /** Files somebody just asked to move to the trash. They won't type in those at the same moment. */
+  /** Files somebody just asked to move to the trash. They won't touch those at the same moment. */
   const trashing = new Set<string>();
   if (options.anchor) for (const device of devices) device.create(ANCHOR, 'anchor');
   const owed = new Set<string>();
@@ -85,7 +85,8 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
   const act = async (device: FakeDevice, what: Act): Promise<void> => {
     const keys = [...device.files.keys()].filter((key) => key !== ANCHOR).sort();
     const pick = 'file' in what ? keys[what.file % keys.length] : undefined;
-    if (pick !== undefined && trashing.has(pick)) return;
+    const target = what.do === 'open-daily-note' ? 'day.md' : 'name' in what ? NAMES[what.name % NAMES.length] : undefined;
+    if (trashing.has(pick ?? '') || trashing.has(target ?? '')) return;
     switch (what.do) {
       case 'create': {
         const name = NAMES[what.name % NAMES.length] ?? '';

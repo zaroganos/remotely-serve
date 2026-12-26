@@ -48,6 +48,15 @@ describe('after an upload whose reply was lost', () => {
     await settle();
     expectEverywhere({ 'n.md': 'The quicker fox' });
   });
+  test('a second upload that never arrived does not make it forget the first', async () => {
+    a.create('n.md', 'The quick');
+    await uploadWithoutReply();
+    a.type('n.md', () => 'A slow');
+    await a.sync(server.client({ failBefore: (_n, what) => what === 'write' }));
+    a.type('n.md', () => 'A lazy');
+    await settle();
+    expectEverywhere({ 'n.md': 'A lazy' });
+  });
   test('an edited canvas makes no conflict copy', async () => {
     a.create('c.canvas', 'one');
     await settle();

@@ -1,7 +1,7 @@
 import { SyncError } from '../core/errors.ts';
 import { sha256 } from '../core/hash.ts';
 import { conflictName, isMergeable } from '../core/keys.ts';
-import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage } from '../core/types.ts';
+import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage, Upload } from '../core/types.ts';
 import { mergeNote } from '../merge/merge-note.ts';
 import { applyBrakes, type Answer, type Question } from '../plan/brakes.ts';
 import { makePlan, splitRenames, type Action, type Notice } from '../plan/plan.ts';
@@ -253,8 +253,11 @@ class Round {
     bytes: Uint8Array,
     mine: { hash: string; text: string | null },
     options: { mtime: number; ifMatch: string | null },
+    /** The upload that is on the server now. If this one doesn't arrive, that still has to be recognised. */
+    before?: Upload,
   ): Promise<RemoteEntry> {
-    const sent: Sent = { key, hash: await sha256(bytes), localHash: mine.hash, base: mine.text };
+    const upload: Upload = { hash: await sha256(bytes), localHash: mine.hash, base: mine.text };
+    const sent: Sent = { key, uploads: before ? [before, upload] : [upload] };
     this.#sent.set(key, sent);
     await this.#deps.records.putSent(sent);
     return this.#deps.storage.write(key, bytes, options);
@@ -267,9 +270,8 @@ class Round {
   }
 
   /** The upload from this device that the server's version is, if it is one. */
-  #ownUpload(key: string, serverHash: string): Sent | undefined {
-    const sent = this.#sent.get(key);
-    return sent?.hash === serverHash ? sent : undefined;
+  #ownUpload(key: string, serverHash: string): Upload | undefined {
+    return this.#sent.get(key)?.uploads.findLast((upload) => upload.hash === serverHash);
   }
 
   /** Moves a record. If moving gave the file a new ETag, that alone must not look like an edit. */
@@ -321,15 +323,15 @@ class Round {
     if (myHash === theirHash) return this.#remember(mine.bytes, mine.stat, theirs.entry);
 
     const myText = decode(key, mine.bytes);
+    const own = this.#ownUpload(key, theirHash);
     if (this.#seenHere(key, theirHash)) {
-      const entry = await this.#send(key, mine.bytes, { hash: myHash, text: myText }, { mtime: mine.stat.mtime, ifMatch: theirs.entry.etag });
+      const entry = await this.#send(key, mine.bytes, { hash: myHash, text: myText }, { mtime: mine.stat.mtime, ifMatch: theirs.entry.etag }, own);
       return this.#remember(mine.bytes, mine.stat, entry);
     }
     const theirText = decode(key, theirs.bytes);
     if (myText === null || theirText === null) return this.#keepBothFiles(key, mine, theirs, myHash);
 
     const record = this.#records.get(key);
-    const own = this.#ownUpload(key, theirHash);
     const { text, clashed } = mergeNote({
       base: own ? own.base : (record?.base ?? null),
       local: { text: myText, label: `On ${deviceName}, ${formatTime(mine.stat.mtime)}`, untouched: !record && !own && files.untouched(key) },
@@ -341,7 +343,7 @@ class Round {
 
     // The server first: if this stops halfway, the next sync finds both versions in the server's copy.
     if (text !== myText) await files.keepOldVersion(key, mine.bytes);
-    const entry = text === theirText ? theirs.entry : await this.#send(key, merged, { hash: myHash, text: myText }, { mtime, ifMatch: theirs.entry.etag });
+    const entry = text === theirText ? theirs.entry : await this.#send(key, merged, { hash: myHash, text: myText }, { mtime, ifMatch: theirs.entry.etag }, own);
     const stat = text === myText ? mine.stat : await files.write(key, merged, { mtime, expectHash: myHash });
     await this.#remember(merged, stat, entry);
     if (clashed) this.#noteClash(key);
