@@ -88,17 +88,17 @@ Text files (`.md`, `.txt`):
 
 1. Same content: just record it.
 2. Different parts changed: merge using the recorded text as the common ancestor.
-3. The same lines changed: keep **both** versions inside the note, one after the other, marked "this device" and "other device", with times. Nextcloud doesn't record which device uploaded a file, so v1 doesn't name it. No extra file. A notice links to the note.
+3. The same lines changed: keep **both** versions inside the note, one after the other, marked with the time and where it came from: the name of the device doing the merge ("On Laptop"), and "On another device" for the other. The note travels, so "this device" would be wrong everywhere else, and Nextcloud doesn't record which device uploaded a file. No extra file. A notice links to the note.
 4. No recorded ancestor (the daily-note case, where two devices each create today's note), tried in this order:
    - **An untouched new note always gives way.** If this device just created the file and nothing was typed in it, or its text equals the daily-note template, the server's version replaces it. The same applies the other way round.
-   - **The fuller note wins** if it contains every line of the other in order. A line counts as contained when the other's line starts with it, ignoring whether a checkbox is ticked, so `- [ ]` is contained in `- [x] call bank`.
+   - **The fuller note wins** if it contains every line of the other in order. A line counts as contained if the other has the same line, the same line ticked, or, when it is an empty bullet, checkbox or heading, that line filled in. So `- [ ]` is contained in `- [x] call bank`, but `- [x] call bank` is not contained in `- [ ] call bank`: a tick is an edit too.
    - Otherwise merge around the lines they share, as in 3.
 
-   Measured on about 500 real daily notes: exact line matching recognised the template in 3% of them, the looser rule in 50%. Most misses come from older versions of the template. That is why the untouched-note rule comes first.
+   Measured on 271 real daily notes made from one template: exact line matching recognised the blank template in 16 of them, this rule in 262. The untouched-note rule comes first and covers the rest.
 
 **Structure stays valid.** Properties at the top of a note are merged one by one; if both sides changed the same property, the server's value stays and the other goes into the clash block below the properties. Tables and code blocks count as one unit: a clash inside one puts the other version of the whole block after it.
 
-`.canvas` and `.base` files, and everything else that isn't text: keep the version changed last under its name, and save the other beside it as `name (conflict <date> <time>).ext`.
+`.canvas` and `.base` files, and everything else that isn't text: keep the version changed last under its name, and save the other beside it as `name (conflict 2026-12-26 14.39).ext`, using the saved version's own time.
 
 Edited on one side, deleted on the other: the edit wins and the file comes back, with a notice.
 
@@ -112,7 +112,7 @@ Edited on one side, deleted on the other: the edit wins and the file comes back,
 
 Sync stops and asks, showing the list, when:
 
-- it would delete more than 20 files or 5% of the vault, whichever is smaller, on either side;
+- it would delete more than 20 files or 5% of the vault, whichever is smaller, on either side (up to 3 files never asks);
 - the server folder is missing or empty while the record says it had files;
 - this device's record is missing or belongs to another vault, and files here don't exist on the server (they may have been deleted elsewhere).
 
