@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { isBlock, joinNote, splitNote } from '../../src/merge/units.ts';
+import { CLASH_END, CLASH_START, isBlock, joinNote, splitNote } from '../../src/merge/units.ts';
 
 test.each([
   'a\nb\n',
@@ -38,6 +38,12 @@ test('properties keep their list items', () => {
 test('properties that cannot be told apart stay in one piece', () => {
   expect(splitNote('---\nloose line\na: 1\n---\n').properties).toEqual([{ name: '', text: 'loose line\na: 1' }]);
   expect(splitNote('---\na: 1\na: 2\n---\n').properties).toEqual([{ name: '', text: 'a: 1\na: 2' }]);
+});
+
+test('a clash block is one unit, unless its end is missing', () => {
+  const block = `${CLASH_START}\n==⚠ On A, T:==\nx\n${CLASH_END}`;
+  expect(splitNote(`a\n${block}\nb`).body).toEqual(['a', block, 'b']);
+  expect(splitNote(`${CLASH_START}\nx`).body).toEqual([CLASH_START, 'x']);
 });
 
 test('blocks are recognised', () => {

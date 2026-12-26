@@ -7,9 +7,12 @@ export interface Property {
 
 export interface NoteParts {
   properties: Property[] | null;
-  /** Each item is one line, or one whole table, code block or maths block. */
+  /** Each item is one line, or one whole table, code block, maths block or clash. */
   body: string[];
 }
+
+export const CLASH_START = '==⚠ Edited on more than one device. Keep what you need, then delete the ⚠ lines.==';
+export const CLASH_END = '==⚠ End.==';
 
 const TABLE = /^\s*\|/;
 const FENCE = /^\s*(`{3,}|~{3,})/;
@@ -64,6 +67,7 @@ function splitBody(lines: string[]): string[] {
 /** The index just after the unit that begins at `start`. */
 function unitEnd(lines: string[], start: number): number {
   const line = lines[start] ?? '';
+  if (line === CLASH_START) return Math.max(start, lines.indexOf(CLASH_END, start)) + 1;
   if (TABLE.test(line)) {
     let end = start + 1;
     while (end < lines.length && TABLE.test(lines[end] ?? '')) end++;

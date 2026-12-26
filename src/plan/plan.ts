@@ -132,6 +132,20 @@ function collapse(renames: Rename[]): Map<string, string> {
   return wasCalled;
 }
 
+/** Splits renames into those of a file that was called one of `names` at the last sync, and the rest. */
+export function splitRenames(renames: Rename[], names: { has(name: string): boolean }): { of: Rename[]; others: Rename[] } {
+  const wasCalled = new Map<string, string>();
+  const of: Rename[] = [];
+  const others: Rename[] = [];
+  for (const rename of renames) {
+    const original = wasCalled.get(rename.from) ?? rename.from;
+    wasCalled.delete(rename.from);
+    wasCalled.set(rename.to, original);
+    (names.has(original) ? of : others).push(rename);
+  }
+  return { of, others };
+}
+
 function rekey<T extends { key: string }>(map: Map<string, T>, from: string, to: string): void {
   const item = map.get(from);
   if (!item) return;

@@ -25,7 +25,7 @@ export class FakeDevice implements LocalFiles {
   kept: { key: string; text: string }[] = [];
   typing = new Set<string>();
   templates: string[] = [];
-  /** Called before each file operation of a sync, counting from 1. May edit the vault, or throw to simulate a crash. */
+  /** Called before each file or record operation of a sync, counting from 1. May edit the vault, or throw to simulate a crash. */
   onOperation: ((n: number) => void) | undefined;
   #operations = 0;
   #clockOffset: number;
@@ -67,7 +67,7 @@ export class FakeDevice implements LocalFiles {
   sync(storage: Storage, answers: Answer[] = []): Promise<SyncReport> {
     this.#operations = 0;
     return syncOnce(
-      { storage, files: this, records: this.records, deviceName: this.name, templates: async () => this.templates, formatTime: (ms) => new Date(ms).toISOString().slice(0, 16) },
+      { storage, files: this, records: this.#watched(this.records), deviceName: this.name, templates: async () => this.templates, formatTime: (ms) => new Date(ms).toISOString().slice(0, 16) },
       answers,
     );
   }
@@ -112,6 +112,15 @@ export class FakeDevice implements LocalFiles {
     return this.typing.has(key);
   }
 
+  /** The records, with every change counted as an operation, so a crash can fall just before any of them. */
+  #watched(records: RecordStore): RecordStore {
+    return new Proxy(records, {
+      get: (target, name: keyof RecordStore) => (...args: never[]) => {
+        if (/^(put|remove|rekey|removeRename|set)/.test(name)) this.#operation();
+        return (target[name] as (...a: never[]) => unknown).apply(target, args);
+      },
+    });
+  }
   #operation(): void {
     this.onOperation?.(++this.#operations);
   }

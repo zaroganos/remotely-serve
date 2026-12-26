@@ -4,7 +4,7 @@ import { conflictName, isMergeable } from '../core/keys.ts';
 import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Storage } from '../core/types.ts';
 import { mergeNote } from '../merge/merge-note.ts';
 import { applyBrakes, type Answer, type Question } from '../plan/brakes.ts';
-import { makePlan, type Action, type Notice } from '../plan/plan.ts';
+import { makePlan, splitRenames, type Action, type Notice } from '../plan/plan.ts';
 
 export interface SyncDeps {
   storage: Storage;
@@ -35,9 +35,11 @@ const ROUNDS = 3;
 export async function syncOnce(deps: SyncDeps, answers: Answer[] = []): Promise<SyncReport> {
   const report: SyncReport = { outcome: 'done', done: [], clashes: [], questions: [], notices: [], errors: [] };
   let result: RoundResult = 'again';
+  /** Files that turned out different from what their record led us to expect. */
+  const surprising = new Set<string>();
   for (let round = 1; round <= ROUNDS && result === 'again'; round++) {
     report.errors = []; // what failed before either works now or fails again
-    result = await new Round(deps, answers, report).run(round === 1);
+    result = await new Round(deps, answers, report, surprising).run(round === 1);
   }
   if (result === 'nothing-changed') return { ...report, outcome: 'nothing-changed' };
   if (result !== 'settled') {
@@ -53,15 +55,19 @@ class Round {
   readonly #deps: SyncDeps;
   readonly #answers: Answer[];
   readonly #report: SyncReport;
+  readonly #surprising: Set<string>;
   readonly #records = new Map<string, FileRecord>();
   readonly #movedEtags = new Map<string, string>();
+  /** Names a move should have settled and didn't. The rest of the plan counted on it. */
+  readonly #notMoved = new Set<string>();
   #renames: Rename[] = [];
   #again = false;
 
-  constructor(deps: SyncDeps, answers: Answer[], report: SyncReport) {
+  constructor(deps: SyncDeps, answers: Answer[], report: SyncReport, surprising: Set<string>) {
     this.#deps = deps;
     this.#answers = answers;
     this.#report = report;
+    this.#surprising = surprising;
   }
 
   async run(first: boolean): Promise<RoundResult> {
@@ -70,7 +76,10 @@ class Round {
     let remote: RemoteEntry[] | null;
     const known = await records.all();
     for (const record of known) this.#records.set(record.key, record);
-    this.#renames = await records.renames();
+    // A rename says nothing about a file that was never synced. Kept, it could be taken for a later file of that name.
+    const renames = splitRenames(await records.renames(), this.#records);
+    for (const rename of renames.others) await records.removeRename(rename);
+    this.#renames = renames.of;
     const undecided = await records.undecided();
     const { local, unreadable } = await this.#scan();
     try {
@@ -90,7 +99,10 @@ class Round {
 
     const skip = new Set([...unreadable, ...local.map((f) => f.key).filter((key) => files.beingTyped(key))]);
     const allowed = without(actions, skip);
-    for (const action of allowed) if (!(await this.#attempt(action))) return 'stopped';
+    for (const action of allowed) {
+      if (!('from' in action) && this.#notMoved.has(action.key)) continue;
+      if (!(await this.#attempt(action))) return 'stopped';
+    }
 
     if (this.#again || plan.deferred) return 'again';
     if (skip.size || questions.length || this.#report.errors.length) return 'incomplete';
@@ -99,14 +111,14 @@ class Round {
     return 'settled';
   }
 
-  /** Lists this device's files with their hashes, reading only those that look different from the record. */
+  /** Lists this device's files with their hashes, reading only those that look different from the record, or were. */
   async #scan(): Promise<{ local: LocalEntry[]; unreadable: string[] }> {
     const { files, records } = this.#deps;
     const local: LocalEntry[] = [];
     const unreadable: string[] = [];
     for (const stat of await files.list()) {
       const record = this.#records.get(stat.key);
-      if (record && record.size === stat.size && record.mtime === stat.mtime) {
+      if (record && record.size === stat.size && record.mtime === stat.mtime && !this.#surprising.has(stat.key)) {
         local.push({ ...stat, hash: record.hash });
         continue;
       }
@@ -137,8 +149,10 @@ class Round {
       return true;
     } catch (error) {
       const problem = asSyncError(error);
+      if ('from' in action) this.#notMoved.add(action.from).add(action.to);
       if (problem.code === 'changed' || problem.code === 'not-found') {
         this.#again = true;
+        for (const key of 'from' in action ? [action.from, action.to] : [action.key]) this.#surprising.add(key);
         return true;
       }
       this.#report.errors.push(problem);
@@ -199,6 +213,9 @@ class Round {
       await records.rekey(from, to);
       if (moved.etag !== record.etag) await records.put(moved);
     }
+    const done = splitRenames(this.#renames, new Set([from]));
+    for (const rename of done.of) await records.removeRename(rename);
+    this.#renames = done.others;
   }
 
   async #download(key: string, expectHash: string | null): Promise<void> {

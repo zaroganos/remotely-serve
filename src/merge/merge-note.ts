@@ -1,6 +1,6 @@
 import { diff3Merge, diffComm } from 'node-diff3';
 import { contains } from './contains.ts';
-import { isBlock, joinNote, splitNote, type NoteParts, type Property } from './units.ts';
+import { CLASH_END, CLASH_START, isBlock, joinNote, splitNote, type NoteParts, type Property } from './units.ts';
 import { mergeWords } from './words.ts';
 
 export interface Version {
@@ -22,12 +22,11 @@ export interface MergeInput {
 
 export interface MergeResult {
   text: string;
-  /** Both sides changed the same lines, so the text holds both versions between ⚠ lines. */
+  /** Both sides changed the same lines, so the text now holds both versions between ⚠ lines. */
   clashed: boolean;
 }
 
-const CLASH_START = '==⚠ Edited in two places. Keep what you need, then delete the ⚠ lines.==';
-const CLASH_END = '==⚠ End.==';
+const CLASH_LABEL = /^==⚠ .*:==$/;
 const clashLabel = (label: string): string => `==⚠ ${label}:==`;
 
 /** Merges two versions of a note. Text typed on either side is always in the result. */
@@ -85,8 +84,8 @@ function mergeBodies(
       continue;
     }
     const { a: mine, o: before, b: theirs } = conflict;
-    if (isBlank(mine) || contains(theirs, mine, mode)) units.push(...theirs);
-    else if (isBlank(theirs) || contains(mine, theirs, mode)) units.push(...mine);
+    if (isBlank(mine) || contains(opened(theirs), opened(mine), mode)) units.push(...theirs);
+    else if (isBlank(theirs) || contains(opened(mine), opened(theirs), mode)) units.push(...mine);
     else if (base !== null && before.length === 0) units.push(...keepBothAdditions(mine, theirs));
     else {
       const lines = mergeLineByLine(mine, before, theirs, localLabel, remoteLabel);
@@ -96,6 +95,10 @@ function mergeBodies(
   }
   return { units, clashed };
 }
+
+/** The same units, with clash blocks opened up, so the versions inside can be compared. */
+const opened = (units: string[]): string[] => units.flatMap((u) => (isClash(u) ? splitNote(u.slice(CLASH_START.length + 1, -CLASH_END.length - 1)).body : [u]));
+const isClash = (unit: string): boolean => unit.startsWith(`${CLASH_START}\n`) && unit.endsWith(`\n${CLASH_END}`);
 
 const isBlank = (units: string[]): boolean => units.every((unit) => unit.trim() === '');
 
@@ -117,8 +120,7 @@ function mergeLineByLine(
   localLabel: string,
   remoteLabel: string,
 ): { units: string[]; clashed: boolean } {
-  const clash = (a: string[], b: string[]): string[] => [CLASH_START, clashLabel(localLabel), ...a, clashLabel(remoteLabel), ...b, CLASH_END];
-  if (mine.length !== before.length || theirs.length !== before.length) return { units: clash(mine, theirs), clashed: true };
+  if (mine.length !== before.length || theirs.length !== before.length) return makeClash(mine, theirs, localLabel, remoteLabel);
 
   const units: string[] = [];
   let clashed = false;
@@ -126,8 +128,9 @@ function mergeLineByLine(
   let openTheirs: string[] = [];
   const closeClash = (): void => {
     if (openMine.length === 0) return;
-    units.push(...clash(openMine, openTheirs));
-    clashed = true;
+    const clash = makeClash(openMine, openTheirs, localLabel, remoteLabel);
+    units.push(...clash.units);
+    clashed ||= clash.clashed;
     openMine = [];
     openTheirs = [];
   };
@@ -145,6 +148,43 @@ function mergeLineByLine(
   }
   closeClash();
   return { units, clashed };
+}
+
+interface ClashVersion {
+  label: string;
+  units: string[];
+}
+
+/** Puts both versions in one block. A side that already is a clash adds its versions to it, so blocks never nest. */
+function makeClash(mine: string[], theirs: string[], localLabel: string, remoteLabel: string): { units: string[]; clashed: boolean } {
+  const myVersions = versionsIn(mine, localLabel);
+  const theirVersions = versionsIn(theirs, remoteLabel);
+  const missing = (from: ClashVersion[], others: ClashVersion[]): ClashVersion[] => from.filter((v) => !others.some((o) => sameVersion(v, o)));
+  if (missing(myVersions, theirVersions).length === 0) return { units: theirs, clashed: false };
+  const added = missing(theirVersions, myVersions);
+  if (added.length === 0) return { units: mine, clashed: false };
+  const versions = [...myVersions, ...added].flatMap((v) => [v.label, ...v.units]);
+  return { units: [[CLASH_START, ...versions, CLASH_END].join('\n')], clashed: true };
+}
+
+const sameVersion = (a: ClashVersion, b: ClashVersion): boolean => a.label === b.label && a.units.join('\n') === b.units.join('\n');
+
+/** The versions held by clash blocks in `units`, after whatever is outside them, which is a version of its own. */
+function versionsIn(units: string[], label: string): ClashVersion[] {
+  const outside: ClashVersion = { label: clashLabel(label), units: [] };
+  const inside: ClashVersion[] = [];
+  for (const unit of units) {
+    if (!isClash(unit)) {
+      outside.units.push(unit);
+      continue;
+    }
+    let current = outside;
+    for (const line of opened([unit])) {
+      if (CLASH_LABEL.test(line)) inside.push((current = { label: line, units: [] }));
+      else current.units.push(line);
+    }
+  }
+  return inside.length && isBlank(outside.units) ? inside : [outside, ...inside];
 }
 
 function mergeUnit(old: string, mine: string, theirs: string): string | null {

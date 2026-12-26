@@ -115,7 +115,7 @@ describe('trouble', () => {
   });
 
   test('typing during a sync survives, whenever it happens', async () => {
-    for (let moment = 1; moment <= 14; moment++) {
+    for (let moment = 1; moment <= 24; moment++) {
       server = new FakeServer();
       a = new FakeDevice('Laptop');
       b = new FakeDevice('Phone');
@@ -131,6 +131,50 @@ describe('trouble', () => {
       if (!a.text('n.md').includes('late')) a.type('n.md', (t) => t.replace('middle', 'middle typed late'));
       await settle();
       expectSame({ 'n.md': 'top from phone\nmiddle typed late\nbottom from laptop' });
+    }
+  });
+
+  test('a rename of a file that was never synced is not applied to a later file of that name', async () => {
+    for (let moment = 1; moment <= 14; moment++) {
+      server = new FakeServer();
+      a = new FakeDevice('Laptop');
+      b = new FakeDevice('Phone');
+      await share('other.md', 'x');
+      b.create('n.md', 'from the phone');
+      await b.sync(server.client());
+      const id = server.files.get('n.md')?.entry.fileId;
+      a.create('n.md', 'from the laptop');
+      await a.rename('n.md', 'z.md');
+      a.onOperation = (n) => {
+        if (n === moment) throw new Error('crash');
+      };
+      await a.sync(server.client()).catch(() => {});
+      a.onOperation = undefined;
+      await settle();
+      expectSame({ 'z.md': 'from the laptop', 'n.md': 'from the phone', 'other.md': 'x' });
+      expect(server.files.get('n.md')?.entry.fileId).toBe(id);
+    }
+  });
+
+  test('when a move fails, nothing that relied on it goes ahead', async () => {
+    for (let moment = 1; moment <= 14; moment++) {
+      server = new FakeServer();
+      a = new FakeDevice('Laptop');
+      b = new FakeDevice('Phone');
+      await share('n.md', 'one');
+      await b.rename('n.md', 'm.md');
+      await b.sync(server.client());
+      a.type('n.md', () => 'edited on the laptop');
+      a.onOperation = (n) => {
+        if (n === moment && !a.files.has('m.md')) a.create('m.md', 'something else');
+      };
+      await a.sync(server.client());
+      a.onOperation = undefined;
+      await settle();
+      const everything = [...server.contents().values()].join('\n');
+      expect(everything).toContain('edited on the laptop');
+      if (everything.includes('something else')) expect(everything).toContain('one');
+      expect(a.contents()).toEqual(b.contents());
     }
   });
 
@@ -164,6 +208,16 @@ describe('trouble', () => {
     expect(report.errors).toHaveLength(1);
     await settle();
     expectSame({ 'm.md': 'one' });
+  });
+
+  test('a file that no longer matches its record, but has the same size and time, does not block the sync', async () => {
+    await share('n.md', '- [ ] x');
+    b.type('n.md', () => '- [x] x');
+    await b.sync(server.client());
+    const before = a.files.get('n.md');
+    a.files.set('n.md', { bytes: new TextEncoder().encode('- [x] x'), mtime: before?.mtime ?? 0, untouched: false });
+    expect(await a.sync(server.client())).toMatchObject({ outcome: 'done', clashes: [] });
+    expectSame({ 'n.md': '- [x] x' });
   });
 
   test('one failing file does not stop the others', async () => {

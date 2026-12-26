@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { mergeNote, type Version } from '../../src/merge/merge-note.ts';
 
-const HEAD = '==⚠ Edited in two places. Keep what you need, then delete the ⚠ lines.==';
+const HEAD = '==⚠ Edited on more than one device. Keep what you need, then delete the ⚠ lines.==';
 const LAPTOP = '==⚠ On Laptop, T1:==';
 const OTHER = '==⚠ On another device, T2:==';
 const END = '==⚠ End.==';
@@ -38,6 +38,31 @@ describe('with a common ancestor', () => {
     const once = merge('x\nold\ny', 'x\nmine\ny', 'x\nyours\ny').text;
     expect(merge('x\nold\ny', 'x\nmine\ny', once)).toEqual({ text: once, clashed: false });
     expect(merge('x\nold\ny', once, 'x\nyours\ny')).toEqual({ text: once, clashed: false });
+  });
+  test('a third version joins the clash instead of nesting inside it', () => {
+    const block = [HEAD, LAPTOP, 'one', OTHER, 'two', END];
+    const phone = (base: string | null, local: string, remote: string) =>
+      mergeNote({ base, local: version(local, 'On Phone, T3'), remote: version(remote, 'On another device, T4'), templates: [] });
+    const joined = ['x', HEAD, '==⚠ On Phone, T3:==', 'three', ...block.slice(1), 'y'].join('\n');
+    const remote = ['x', ...block, 'y'].join('\n');
+    expect(phone('x\nold\ny', 'x\nthree\ny', remote)).toEqual({ text: joined, clashed: true });
+    expect(phone('x\nold\ny', 'x\nthree\ny', joined)).toEqual({ text: joined, clashed: false });
+    expect(phone('x\nold\ny', remote, 'x\nthree\ny').text).toBe(
+      ['x', ...block.slice(0, -1), '==⚠ On another device, T4:==', 'three', END, 'y'].join('\n'),
+    );
+  });
+  test('a line beside a clash that is changed again keeps one flat block', () => {
+    const { text } = merge('x\nold\nmore\ny', ['x', HEAD, LAPTOP, 'one', OTHER, 'two', END, 'more1', 'y'].join('\n'), 'x\nthree\ny');
+    expect(text.split('\n').filter((l) => l === HEAD)).toHaveLength(1);
+    for (const word of ['one', 'two', 'three', 'more1']) expect(text.split('\n')).toContain(word);
+    expect(merge('x\nold\nmore\ny', ['x', HEAD, LAPTOP, 'one', OTHER, 'two', END, 'more1', 'y'].join('\n'), text).text).toBe(text);
+  });
+  test('an existing clash is merged whole, not matched line by line inside', () => {
+    // The clash holds "a" and "b", the very lines the other device started from.
+    const clash = [HEAD, LAPTOP, 'other', OTHER, 'a', 'b', END].join('\n');
+    const { text } = merge('a\nb', 'a1\nb', clash);
+    expect(text.split('\n').filter((l) => l === HEAD)).toHaveLength(1);
+    expect(text).toBe([HEAD, LAPTOP, 'a1', 'b', LAPTOP, 'other', OTHER, 'a', 'b', END].join('\n'));
   });
   test('line endings alone are not a change', () => {
     expect(merge('a\nb', 'a\r\nb', 'a\nb')).toEqual({ text: 'a\nb', clashed: false });
