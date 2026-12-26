@@ -1,0 +1,59 @@
+import 'fake-indexeddb/auto';
+import { beforeEach, describe, expect, test } from 'vitest';
+import type { FileRecord, RecordStore } from '../../src/core/types.ts';
+import { openIdbRecords } from '../../src/records/idb.ts';
+import { MemoryRecords } from '../../src/records/memory.ts';
+
+const rec = (key: string, hash: string): FileRecord => ({ key, hash, size: 1, mtime: 2, etag: 'e', fileId: 'f', base: 'text' });
+let vault = 0;
+
+describe.each<[string, () => Promise<RecordStore>]>([
+  ['memory', async () => new MemoryRecords()],
+  ['IndexedDB', () => openIdbRecords(`vault-${vault++}`)],
+])('%s', (_name, open) => {
+  let store: RecordStore;
+  beforeEach(async () => {
+    store = await open();
+  });
+
+  test('put, replace, rekey, remove', async () => {
+    await store.put(rec('a.md', 'h1'));
+    await store.put(rec('a.md', 'h2'));
+    await store.rekey('a.md', 'b.md');
+    expect(await store.all()).toEqual([rec('b.md', 'h2')]);
+    await store.remove('b.md');
+    expect(await store.all()).toEqual([]);
+  });
+
+  test('rekeying a file with no record does nothing', async () => {
+    await store.rekey('a.md', 'b.md');
+    expect(await store.all()).toEqual([]);
+  });
+
+  test('renames come back in order and are removed one at a time', async () => {
+    await store.addRename({ from: 'a', to: 'b' });
+    await store.addRename({ from: 'b', to: 'c' });
+    await store.removeRename({ from: 'a', to: 'b' });
+    expect(await store.renames()).toEqual([{ from: 'b', to: 'c' }]);
+  });
+
+  test('the token is remembered', async () => {
+    expect(await store.token()).toBeNull();
+    await store.setToken('t');
+    expect(await store.token()).toBe('t');
+  });
+
+  test('clear forgets records, renames and token', async () => {
+    await store.put(rec('a.md', 'h'));
+    await store.addRename({ from: 'a', to: 'b' });
+    await store.setToken('t');
+    await store.clear();
+    expect([await store.all(), await store.renames(), await store.token()]).toEqual([[], [], null]);
+  });
+});
+
+test('IndexedDB records survive reopening, and vaults do not see each other', async () => {
+  await (await openIdbRecords('one')).put(rec('a.md', 'h'));
+  expect(await (await openIdbRecords('one')).all()).toEqual([rec('a.md', 'h')]);
+  expect(await (await openIdbRecords('two')).all()).toEqual([]);
+});
