@@ -536,5 +536,7 @@ test('no owed word is ever lost, and all devices end up identical', async () => 
 ## Left for later steps
 
 - Step 2: the real Nextcloud `Storage`, walking only changed folders, retries and rate limiting.
+- Step 2 also: whether Nextcloud's data fingerprint can reveal a server restored from a backup.
+- Step 3 also: never run two syncs at once on one device; keep the notes' texts apart from the other records, so a sync that finds nothing doesn't load them all; tell `templates()` which note it is for, so a template with a date in it can be filled in; folders that differ only in case.
 - Step 3: the real `LocalFiles`, empty-folder removal, the skip list and size limit, background checking of large files on the first sync, and the questions' interface.
 - Step 4: settings sync, whose files follow "last change wins" instead of merging.

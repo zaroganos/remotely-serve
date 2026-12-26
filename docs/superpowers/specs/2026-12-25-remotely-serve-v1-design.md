@@ -1,6 +1,6 @@
 # Remotely Serve v1: design
 
-Status: approved 2026-12-26. Nothing is built yet.
+Status: approved 2026-12-26. Step 1 of the order of work is built. The behaviour below includes what building it taught.
 
 ## Intent
 
@@ -72,6 +72,7 @@ A file has "changed here" if its size or time differ from the record *and* its h
 
 - **Quick check:** ask for the ETag of the vault's top folder. Nextcloud updates it whenever anything inside changes. If it matches and nothing changed here, the sync is done.
 - **Otherwise** go down only into folders whose ETag changed.
+- **Its own unfinished work:** before an upload, the device notes what it sends and what it had; before writing or moving a file here, it notes what is coming. If a reply is lost or the app dies in between, the next sync recognises its own work instead of taking it for someone else's edit.
 - **Full listing** on first use, after an interrupted sync, and once a day as a cross-check.
 
 ### Which files take part
@@ -87,8 +88,8 @@ Upload or download it. Uploads carry the original modified time and a checksum. 
 Text files (`.md`, `.txt`):
 
 1. Same content: just record it.
-2. Different parts changed: merge using the recorded text as the common ancestor.
-3. The same lines changed: keep **both** versions inside the note, one after the other, marked with the time and where it came from: the name of the device doing the merge ("On Laptop"), and "On another device" for the other. The note travels, so "this device" would be wrong everywhere else, and Nextcloud doesn't record which device uploaded a file. No extra file. A notice links to the note.
+2. Different parts changed: merge using the recorded text as the common ancestor. Lines that both sides *added* at the same spot are both kept, the server's first, without marks.
+3. The same lines changed: keep **both** versions inside the note, one after the other, marked with the time and where it came from: the name of the device doing the merge ("On Laptop"), and "On another device" for the other. The note travels, so "this device" would be wrong everywhere else, and Nextcloud doesn't record which device uploaded a file. No extra file. A notice links to the note. A third version joins the same block, so blocks never nest.
 4. No recorded ancestor (the daily-note case, where two devices each create today's note), tried in this order:
    - **An untouched new note always gives way.** If this device just created the file and nothing was typed in it, or its text equals the daily-note template, the server's version replaces it. The same applies the other way round.
    - **The fuller note wins** if it contains every line of the other in order. A line counts as contained if the other has the same line, the same line ticked, or, when it is an empty bullet, checkbox or heading, that line filled in. So `- [ ]` is contained in `- [x] call bank`, but `- [x] call bank` is not contained in `- [ ] call bank`: a tick is an edit too.
@@ -116,13 +117,15 @@ Sync stops and asks, showing the list, when:
 - the server folder is missing or empty while the record says it had files;
 - this device's record is missing or belongs to another vault, and files here don't exist on the server (they may have been deleted elsewhere).
 
-The held files wait; everything else keeps syncing. The question appears once, then stays in the status bar and under Recent activity until answered. It is not asked again every minute.
+The held files wait; everything else keeps syncing. A file stays held until its answer has been carried out, or until it is on both sides or on neither. Fewer files being left doesn't release them, and an answer that was interrupted is asked again for the rest. The question appears once, then stays in the status bar and under Recent activity until answered. It is not asked again every minute.
 
 | Question | Choices |
 |---|---|
 | Large delete | *Delete them* · *Bring them back* · *Not now* |
 | Server folder missing or empty | *Try again* · *Upload this vault* · *Turn sync off* |
 | Files only on this device, no record | *Upload them* · *Move them to trash* · *Not now*, for all or file by file |
+
+If not one recorded file is on the server any more, the server folder was replaced, for example refilled by another device after a loss. The records are dropped then, so files merge instead of older ones replacing newer ones, and files only on this device raise the third question.
 
 The third question is expected once when a device is first set up, if it has any files the server lacks.
 
@@ -196,7 +199,7 @@ Planner and Merge being pure is what makes goal 1 testable.
 
 ## Testing
 
-- **Simulator:** several pretend devices and a pretend server make random edits, renames, deletes, crashes, clock errors and failed requests, thousands of runs per build. After each run: every typed line still exists somewhere, and all devices end up identical.
+- **Simulator:** several pretend devices and a pretend server make random edits, renames, deletes, crashes, clock errors and failed requests, thousands of runs per build. After each run: every typed line still exists somewhere, and all devices end up identical. When only one person edits, everyone ends up with exactly their files, so removed text stays removed and nothing is doubled.
 - **Planner and Merge:** a test per row of the behaviour above, plus one per ticket in the table. Merge is also run over copies of the vault's real daily notes, paired with the template and with each other.
 - **Real server tests** against a throwaway Nextcloud 35 in Docker on this PC, never the real server: odd filenames, pieces, `If-Match` refusals, revoked password, 429 and 503.
 - **Trial:** two copies of the vault on this PC, then the iPhone, all using a separate Nextcloud folder. The real vault stays on Remotely Save.
@@ -223,5 +226,7 @@ Libraries, file layout, build tooling, exact wording and icons, IndexedDB layout
 
 ## Known limits
 
+- A server restored from a backup keeps its file ids, so it doesn't look replaced, and the restored files look like newer versions. The versions they replace go to the safety store. Step 2 should check whether Nextcloud's data fingerprint, meant for this, can be used.
+- Folders whose names differ only in case aren't noticed yet on a Mac or iPhone. No text is lost, but their files end up under one spelling. To be settled in step 3.
 - Files changed directly on the server's disk, bypassing Nextcloud, aren't noticed until Nextcloud rescans. That is true of every Nextcloud client.
 - Edits on an iPhone reach the server only while Obsidian is open there.
