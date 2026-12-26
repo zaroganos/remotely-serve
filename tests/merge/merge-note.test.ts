@@ -69,6 +69,12 @@ describe('with a common ancestor', () => {
     const { text } = merge('old', halfResolved, 'three');
     for (const line of ['precious', 'two', 'three']) expect(text.split('\n')).toContain(line);
   });
+  test.each([['lines', '\n'], ['words on one line', ' ']])('a note of 150,000 %s merges', (_name, separator) => {
+    const base = Array.from({ length: 150_000 }, (_, i) => `w${i}`).join(separator);
+    const { text, clashed } = merge(base, `mine${separator}${base}`, `${base}${separator}theirs`);
+    expect(clashed).toBe(false);
+    expect(text === `mine${separator}${base}${separator}theirs`).toBe(true);
+  });
   test('line endings alone are not a change', () => {
     expect(merge('a\nb', 'a\r\nb', 'a\nb')).toEqual({ text: 'a\nb', clashed: false });
     expect(merge('a\nb\nc', 'a1\r\nb\r\nc', 'a\nb\nc1').text).toBe('a1\nb\nc1');

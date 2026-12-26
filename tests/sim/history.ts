@@ -43,7 +43,7 @@ export interface Outcome {
 export interface Options {
   /** Leave out the final syncs. */
   stopThere?: boolean;
-  /** Start with a file nobody touches, so the vault never becomes empty. */
+  /** Start with a file that everyone has and nobody touches, so the server never looks lost. */
   anchor?: boolean;
   movesChangeEtag?: boolean;
 }
@@ -64,7 +64,10 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
   const asked = new Map<FakeDevice, Question[]>();
   /** Files somebody just asked to move to the trash. They won't touch those at the same moment. */
   const trashing = new Set<string>();
-  if (options.anchor) for (const device of devices) device.create(ANCHOR, 'anchor');
+  if (options.anchor) {
+    devices[0]?.create(ANCHOR, 'anchor');
+    for (const device of devices) await device.sync(server.client());
+  }
   const owed = new Set<string>();
   let words = 0;
   const word = (): string => {

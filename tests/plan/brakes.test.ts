@@ -1,13 +1,14 @@
 import { describe, expect, test } from 'vitest';
 import type { RemoteEntry } from '../../src/core/types.ts';
-import { applyBrakes, deleteLimit, type Answer, type BrakeInput } from '../../src/plan/brakes.ts';
+import { applyBrakes, deleteLimit, serverReplaced, type Answer, type BrakeInput } from '../../src/plan/brakes.ts';
 import { makePlan } from '../../src/plan/plan.ts';
 import { L, R, rec } from './builders.ts';
 
 const names = (n: number, prefix = 'f'): string[] => Array.from({ length: n }, (_, i) => `${prefix}${String(i).padStart(3, '0')}`);
 const run = (input: Partial<BrakeInput>, answers: Answer[] = []) => {
   const full: BrakeInput = { local: [], remote: [], records: [], undecided: [], ...input };
-  return applyBrakes(makePlan({ ...full, remote: full.remote ?? [], renames: [], caseInsensitive: false }), full, answers);
+  const { undecided: _, ...result } = applyBrakes(makePlan({ ...full, remote: full.remote ?? [], renames: [], caseInsensitive: false }), full, answers);
+  return result;
 };
 const recorded = (keys: string[]) => keys.map((k) => rec(k, 'h', `e-${k}`, `id-${k}`));
 const here = (keys: string[]) => keys.map((k) => L(k, 'h'));
@@ -78,12 +79,16 @@ describe('an empty or missing server folder', () => {
   test.each([[null], [[]]])('with records (%j) stops everything', (remote) => {
     expect(run({ local: here(some), remote, records: recorded(some) })).toEqual({ actions: [], questions: [{ ask: 'server-empty' }] });
   });
-  test('"upload this vault" uploads every file here and forgets the rest', () => {
-    const result = run({ local: here(some.slice(1)), remote: null, records: recorded(some) }, [{ to: 'server-empty', choice: 'upload-vault' }]);
-    expect(result).toEqual({
-      actions: [...some.slice(1).map((key) => ({ do: 'upload', key, ifMatch: null })), { do: 'forget', key: some[0] }],
-      questions: [],
-    });
+  test('makes the records worthless once the person says "upload this vault"', () => {
+    const records = recorded(some);
+    expect(serverReplaced({ remote: null, records }, [])).toBe(false);
+    expect(serverReplaced({ remote: null, records }, [{ to: 'server-empty', choice: 'upload-vault' }])).toBe(true);
+    expect(serverReplaced({ remote: null, records: [] }, [{ to: 'server-empty', choice: 'upload-vault' }])).toBe(false);
+  });
+  test('that was filled again by another device makes the records worthless too', () => {
+    const again = some.map((key) => R(key, `new-${key}`, `new-id-${key}`));
+    expect(serverReplaced({ remote: again, records: recorded(some) }, [])).toBe(true);
+    expect(serverReplaced({ remote: [...again, ...there(some.slice(0, 1))], records: recorded(some) }, [])).toBe(false);
   });
   test('without records it is a new setup, and everything uploads', () => {
     expect(run({ local: here(some), remote: null })).toEqual({ actions: some.map((key) => ({ do: 'upload', key, ifMatch: null })), questions: [] });

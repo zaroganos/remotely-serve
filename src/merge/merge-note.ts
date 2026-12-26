@@ -74,26 +74,26 @@ function mergeBodies(
   localLabel: string,
   remoteLabel: string,
 ): { units: string[]; clashed: boolean } {
-  const units: string[] = [];
+  const units: string[][] = [];
   let clashed = false;
   const mode = base === null ? 'fillable' : 'exact';
 
   for (const { ok, conflict } of diff3Merge(local, base ?? shared(local, remote), remote, { excludeFalseConflicts: true })) {
     if (ok) {
-      units.push(...ok);
+      units.push(ok);
       continue;
     }
     const { a: mine, o: before, b: theirs } = conflict;
-    if (isBlank(mine) || contains(opened(theirs), opened(mine), mode)) units.push(...theirs);
-    else if (isBlank(theirs) || contains(opened(mine), opened(theirs), mode)) units.push(...mine);
-    else if (base !== null && before.length === 0) units.push(...keepBothAdditions(mine, theirs));
+    if (isBlank(mine) || contains(opened(theirs), opened(mine), mode)) units.push(theirs);
+    else if (isBlank(theirs) || contains(opened(mine), opened(theirs), mode)) units.push(mine);
+    else if (base !== null && before.length === 0) units.push(keepBothAdditions(mine, theirs));
     else {
       const lines = mergeLineByLine(mine, before, theirs, localLabel, remoteLabel);
-      units.push(...lines.units);
+      units.push(lines.units);
       clashed ||= lines.clashed;
     }
   }
-  return { units, clashed };
+  return { units: units.flat(), clashed };
 }
 
 /** The same units, with clash blocks opened up, so the versions inside can be compared. */

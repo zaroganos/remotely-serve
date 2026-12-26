@@ -2,8 +2,8 @@ import { SyncError } from '../core/errors.ts';
 import { sha256 } from '../core/hash.ts';
 import { conflictName, isMergeable } from '../core/keys.ts';
 import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage, Upload } from '../core/types.ts';
-import { mergeNote } from '../merge/merge-note.ts';
-import { applyBrakes, type Answer, type Question } from '../plan/brakes.ts';
+import { mergeNote, type MergeInput } from '../merge/merge-note.ts';
+import { applyBrakes, serverReplaced, type Answer, type Question } from '../plan/brakes.ts';
 import { makePlan, splitRenames, type Action, type Notice } from '../plan/plan.ts';
 
 export interface SyncDeps {
@@ -37,9 +37,11 @@ export async function syncOnce(deps: SyncDeps, answers: Answer[] = []): Promise<
   let result: RoundResult = 'again';
   /** Files that turned out different from what their record led us to expect. */
   const surprising = new Set<string>();
-  for (let round = 1; round <= ROUNDS && result === 'again'; round++) {
+  for (let n = 1; n <= ROUNDS && result === 'again'; n++) {
     report.errors = []; // what failed before either works now or fails again
-    result = await new Round(deps, answers, report, surprising).run(round === 1);
+    const round = new Round(deps, answers, report, surprising);
+    result = await round.run(n === 1);
+    if (n === ROUNDS && result === 'again') report.errors.push(...round.stillChanging);
   }
   if (result === 'nothing-changed') return { ...report, outcome: 'nothing-changed' };
   if (result !== 'settled') {
@@ -61,6 +63,8 @@ class Round {
   readonly #movedEtags = new Map<string, string>();
   /** Names a move should have settled and didn't. The rest of the plan counted on it. */
   readonly #notMoved = new Set<string>();
+  /** Files that differed from what was planned with. Normally another round settles them. */
+  readonly stillChanging: SyncError[] = [];
   #renames: Rename[] = [];
   #again = false;
   #incomplete = false;
@@ -79,14 +83,17 @@ class Round {
     for (const record of await records.all()) this.#records.set(record.key, record);
     for (const sent of await records.sent()) this.#sent.set(sent.key, sent);
     // A rename says nothing about a file that was never synced. Kept, it could be taken for a later file of that name.
-    const renames = splitRenames(await records.renames(), this.#records);
-    for (const rename of renames.others) await records.removeRename(rename);
+    const allRenames = await records.renames();
+    const renames = splitRenames(allRenames, this.#records);
     this.#renames = renames.of;
-    const undecided = await records.undecided();
+    // A file renamed over another can have its size and time, and still be a different file.
+    for (const { to } of allRenames) this.#surprising.add(to);
+    let undecidedBefore = await records.undecided();
     let local: LocalEntry[];
     let unreadable: string[];
     try {
       ({ local, unreadable } = await this.#scan());
+      for (const rename of renames.others) await records.removeRename(rename);
       token = await storage.changeToken();
       if (first && this.#answers.length === 0 && token === (await records.token()) && this.#nothingChangedHere(local)) return 'nothing-changed';
       remote = await storage.list();
@@ -95,17 +102,22 @@ class Round {
       return 'stopped';
     }
 
+    if (serverReplaced({ remote, records: [...this.#records.values()] }, this.#answers)) {
+      await records.clear();
+      this.#records.clear();
+      this.#sent.clear();
+      this.#renames = [];
+      undecidedBefore = [];
+    }
     const known = [...this.#records.values()];
     const plan = makePlan({ local, remote: remote ?? [], records: known, renames: this.#renames, caseInsensitive: files.caseInsensitive });
-    const { actions, questions } = applyBrakes(plan, { local, remote, records: known, undecided }, this.#answers);
+    const { actions, questions, ...braked } = applyBrakes(plan, { local, remote, records: known, undecided: undecidedBefore }, this.#answers);
+    const undecided = new Set(braked.undecided);
+    await records.setUndecided([...undecided]);
     this.#report.questions = questions;
     const cameBack = new Set(plan.notices.filter((n) => n.about === 'edit-beat-delete').map((n) => n.key));
     const nameClashes = plan.notices.filter((n) => n.about !== 'edit-beat-delete');
     this.#report.notices = [...this.#report.notices.filter((n) => n.about === 'edit-beat-delete'), ...nameClashes];
-    // While the server looks empty we can't tell what is only here, so an earlier question stays open.
-    if (!questions.some((q) => q.ask === 'server-empty')) {
-      await records.setUndecided(questions.flatMap((q) => (q.ask === 'only-here' ? q.keys : [])));
-    }
 
     const skip = new Set([...unreadable, ...local.map((f) => f.key).filter((key) => files.beingTyped(key))]);
     for (const action of without(actions, skip)) {
@@ -118,6 +130,8 @@ class Round {
       }
       const result = await this.#attempt(action);
       if (result === 'stop') return 'stopped';
+      // Only now is a question about this file settled. If the sync is interrupted before, it is asked again.
+      if (result === 'done' && names.some((key) => undecided.delete(key))) await records.setUndecided([...undecided]);
       if (result === 'done' && !('from' in action) && cameBack.has(action.key) && this.#records.has(action.key)) {
         this.#report.notices.push({ key: action.key, about: 'edit-beat-delete' });
       }
@@ -161,6 +175,11 @@ class Round {
           const refreshed = { ...known, size: read.stat.size, mtime: read.stat.mtime };
           this.#records.set(stat.key, refreshed);
           await records.put(refreshed);
+        } else if (record && record.size === read.stat.size && record.mtime === read.stat.mtime) {
+          // Next time, size and time must not hide this edit either.
+          const distrusted = { ...record, mtime: -1 };
+          this.#records.set(stat.key, distrusted);
+          await records.put(distrusted);
         }
       } catch (error) {
         // Still listed, so that it doesn't look deleted.
@@ -187,6 +206,7 @@ class Round {
       if ('from' in action) this.#notMoved.add(action.from).add(action.to);
       if (problem.code === 'changed' || problem.code === 'not-found') {
         this.#again = true;
+        this.stillChanging.push(problem);
         for (const key of 'from' in action ? [action.from, action.to] : [action.key]) this.#surprising.add(key);
         return 'failed';
       }
@@ -332,12 +352,12 @@ class Round {
     if (myText === null || theirText === null) return this.#keepBothFiles(key, mine, theirs, myHash);
 
     const record = this.#records.get(key);
-    const { text, clashed } = mergeNote({
+    const { text, clashed } = await mergeOrReport(key, async () => ({
       base: own ? own.base : (record?.base ?? null),
       local: { text: myText, label: `On ${deviceName}, ${formatTime(mine.stat.mtime)}`, untouched: !record && !own && files.untouched(key) },
       remote: { text: theirText, label: `On another device, ${formatTime(theirs.entry.mtime)}`, untouched: false },
       templates: await templates(),
-    });
+    }));
     const merged = new TextEncoder().encode(text);
     const mtime = Math.max(mine.stat.mtime, theirs.entry.mtime);
 
@@ -379,14 +399,16 @@ class Round {
   async #saveCopy(key: string, bytes: Uint8Array, mtime: number): Promise<void> {
     const { files } = this.#deps;
     const hash = await sha256(bytes);
-    const taken = new Set((await files.list()).map((f) => f.key));
+    // Compared without case, because the copy also goes to devices that see `Note.md` and `note.md` as one file.
+    const taken = new Map((await files.list()).map((f) => [f.key.toLowerCase(), f.key]));
     for (let i = 1; ; i++) {
       const name = conflictName(i === 1 ? key : numbered(key, i), mtime);
-      if (!taken.has(name)) {
+      const other = taken.get(name.toLowerCase());
+      if (other === undefined) {
         await files.write(name, bytes, { mtime, expectHash: null });
         return;
       }
-      if ((await sha256((await files.read(name)).bytes)) === hash) return; // saved by a sync that was interrupted
+      if ((await sha256((await files.read(other)).bytes)) === hash) return; // saved by a sync that was interrupted
     }
   }
 
@@ -405,6 +427,15 @@ class Round {
     this.#sent.delete(record.key);
     await this.#deps.records.put(record);
     await this.#deps.records.removeSent(record.key);
+  }
+}
+
+/** A note that breaks the merging is a problem of that note only. The others must still sync. */
+async function mergeOrReport(key: string, input: () => Promise<MergeInput>): Promise<ReturnType<typeof mergeNote>> {
+  try {
+    return mergeNote(await input());
+  } catch (error) {
+    throw new SyncError('unknown', `${key} could not be merged: ${String(error)}`, key);
   }
 }
 

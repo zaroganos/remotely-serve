@@ -18,7 +18,7 @@ export interface BrakeInput {
   /** `null` when the server folder doesn't exist. */
   remote: RemoteEntry[] | null;
   records: FileRecord[];
-  /** Files an earlier sync asked about with `only-here`, still without an answer. */
+  /** Files an earlier sync asked about. Such a file stays a question until it is answered, or no longer on one side only. */
   undecided: string[];
 }
 
@@ -30,34 +30,51 @@ export function deleteLimit(recordCount: number): number {
   return Math.max(3, Math.min(20, Math.floor(recordCount * 0.05)));
 }
 
+/**
+ * Whether the records describe a server folder that is gone: the person said so, or not one recorded file is there. They
+ * are worthless then. Followed anyway, they would make every file that isn't back yet look deleted, and every file that
+ * is back, however old, look like a newer version.
+ */
+export function serverReplaced({ remote, records }: Pick<BrakeInput, 'remote' | 'records'>, answers: Answer[]): boolean {
+  if (records.length === 0) return false;
+  if (remote === null || remote.length === 0) return answers.some((a) => a.to === 'server-empty');
+  const there = new Set(remote.map((f) => f.fileId));
+  return !records.some((r) => there.has(r.fileId));
+}
+
+export interface Braked {
+  actions: Action[];
+  questions: Question[];
+  /** What is undecided until these actions are done. */
+  undecided: string[];
+}
+
 /** Holds back the parts of a plan that could be a mistake, and turns them into questions. */
-export function applyBrakes(plan: Plan, input: BrakeInput, answers: Answer[]): { actions: Action[]; questions: Question[] } {
+export function applyBrakes(plan: Plan, input: BrakeInput, answers: Answer[]): Braked {
   const serverEmpty = input.remote === null || input.remote.length === 0;
   if (serverEmpty && input.records.length > 0) {
-    if (!answers.some((a) => a.to === 'server-empty')) return { actions: [], questions: [{ ask: 'server-empty' }] };
-    return { actions: uploadVault(input), questions: [] };
+    return { actions: [], questions: [{ ask: 'server-empty' }], undecided: input.undecided };
   }
 
+  const here = new Set(input.local.map((f) => f.key));
+  const there = new Set(input.remote?.map((f) => f.key));
+  const undecided = new Set(input.undecided);
+  for (const action of plan.actions) if ('from' in action && undecided.delete(action.from)) undecided.add(action.to);
+  // With no records, a file only this device has may be new, or may have been deleted elsewhere.
+  if (input.records.length === 0 && !serverEmpty) for (const key of here) undecided.add(key);
+
   const questions: Question[] = [];
-  const doubtful = holdOnlyHere(plan.actions, input, serverEmpty, answers, questions);
-  return { actions: holdLargeDeletes(doubtful, input.records.length, answers, questions), questions };
+  const doubtful = holdOnlyHere(plan.actions, input, undecided, answers, questions);
+  const actions = holdLargeDeletes(doubtful, input.records.length, undecided, answers, questions);
+  for (const question of questions) if ('keys' in question) for (const key of question.keys) undecided.add(key);
+  return { actions, questions, undecided: [...undecided].filter((key) => here.has(key) !== there.has(key)) };
 }
 
-function uploadVault({ local, records }: BrakeInput): Action[] {
-  const here = new Set(local.map((f) => f.key));
-  return [
-    ...local.map(({ key }): Action => ({ do: 'upload', key, ifMatch: null })),
-    ...records.filter((r) => !here.has(r.key)).map(({ key }): Action => ({ do: 'forget', key })),
-  ];
-}
-
-/** With no record, a file only this device has may be new, or may have been deleted elsewhere. */
-function holdOnlyHere(actions: Action[], input: BrakeInput, serverEmpty: boolean, answers: Answer[], questions: Question[]): Action[] {
+function holdOnlyHere(actions: Action[], input: BrakeInput, undecided: Set<string>, answers: Answer[], questions: Question[]): Action[] {
   const records = new Set(input.records.map((r) => r.key));
   const hashes = new Map(input.local.map((f) => [f.key, f.hash]));
-  const undecided = new Set(input.undecided);
   const isDoubtful = (action: Action): boolean =>
-    action.do === 'upload' && !records.has(action.key) && action.ifMatch === null && (undecided.has(action.key) || (records.size === 0 && !serverEmpty));
+    action.do === 'upload' && action.ifMatch === null && !records.has(action.key) && undecided.has(action.key);
 
   const held: string[] = [];
   const result = actions.flatMap((action): Action[] => {
@@ -72,7 +89,13 @@ function holdOnlyHere(actions: Action[], input: BrakeInput, serverEmpty: boolean
   return result;
 }
 
-function holdLargeDeletes(actions: Action[], recordCount: number, answers: Answer[], questions: Question[]): Action[] {
+function holdLargeDeletes(
+  actions: Action[],
+  recordCount: number,
+  undecided: Set<string>,
+  answers: Answer[],
+  questions: Question[],
+): Action[] {
   const choice = new Map<string, 'delete' | 'bring-back'>();
   for (const a of answers) {
     if (a.to === 'large-delete') for (const key of a.keys) choice.set(key, a.choice);
@@ -80,10 +103,12 @@ function holdLargeDeletes(actions: Action[], recordCount: number, answers: Answe
   }
   const held = new Set<Action>();
   for (const side of ['remote', 'local'] as const) {
-    const open = actions.filter((a): a is Delete => a.do === `delete-${side}` && !choice.has((a as Delete).key));
-    if (open.length <= deleteLimit(recordCount)) continue;
-    for (const action of open) held.add(action);
-    questions.push({ ask: 'large-delete', side, keys: open.map((a) => a.key) });
+    const unanswered = actions.filter((a): a is Delete => a.do === `delete-${side}` && !choice.has((a as Delete).key));
+    // Deletes that were held before stay held, however few are left.
+    const doubtful = unanswered.length > deleteLimit(recordCount) ? unanswered : unanswered.filter((a) => undecided.has(a.key));
+    if (doubtful.length === 0) continue;
+    for (const action of doubtful) held.add(action);
+    questions.push({ ask: 'large-delete', side, keys: doubtful.map((a) => a.key) });
   }
   return actions.flatMap((action): Action[] => {
     if (held.has(action)) return [];

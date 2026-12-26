@@ -204,6 +204,70 @@ describe('trouble', () => {
     expectSame({ '1.md': 'two', '2.md': 'two' });
   });
 
+  test('a file renamed over another of the same size and time is noticed', async () => {
+    const mtime = 1_800_000_000_000;
+    for (const [key, text] of [['a.md', 'milk'], ['b.md', 'eggs']] as const) {
+      a.files.set(key, { bytes: new TextEncoder().encode(text), mtime, untouched: false });
+    }
+    await settle();
+    b.remove('a.md');
+    await b.rename('b.md', 'a.md');
+    await b.sync(server.client({ failBefore: (_n, what) => what === 'write' }));
+    await settle();
+    expectSame({ 'a.md': 'eggs' });
+  });
+
+  test('a new file renamed over another of the same size and time is noticed, even after a failed sync', async () => {
+    const mtime = 1_800_000_000_000;
+    const put = (key: string, text: string) => a.files.set(key, { bytes: new TextEncoder().encode(text), mtime, untouched: false });
+    put('a.md', 'milk');
+    await settle();
+    put('new.md', 'eggs');
+    a.remove('a.md');
+    await a.rename('new.md', 'a.md');
+    await a.sync(server.client({ failBefore: (_n, what) => what === 'write' }));
+    await settle();
+    expectSame({ 'a.md': 'eggs' });
+  });
+
+  test('a note that cannot be merged does not stop the others', async () => {
+    await share('bad.md', 'one');
+    await share('z.md', 'one');
+    a.type('bad.md', () => 'two');
+    await a.sync(server.client());
+    b.type('bad.md', () => 'three');
+    b.type('z.md', () => 'edited');
+    Object.defineProperty(b, 'templates', { get: () => { throw new RangeError('too much'); } });
+    const report = await b.sync(server.client());
+    expect(report).toMatchObject({ outcome: 'partial', errors: [{ code: 'unknown', key: 'bad.md' }] });
+    expect(server.contents().get('z.md')).toBe('edited');
+    expect(b.text('bad.md')).toBe('three');
+  });
+
+  test('a file that keeps changing is reported', async () => {
+    await share('n.md', 'one');
+    a.type('n.md', () => 'two');
+    const client = server.client();
+    const refusing = { ...client, write: async (key: string) => { throw new (await import('../../src/core/errors.ts')).SyncError('changed', 'always', key); } };
+    expect(await a.sync(refusing)).toMatchObject({ outcome: 'partial', errors: [{ code: 'changed', key: 'n.md' }] });
+  });
+
+  test('a conflict copy avoids a name that differs only in case', async () => {
+    const { conflictName } = await import('../../src/core/keys.ts');
+    await share('Plan.canvas', 'old');
+    a.type('Plan.canvas', () => 'from the laptop');
+    b.type('Plan.canvas', () => 'from the phone');
+    const { mtime } = a.files.get('Plan.canvas')!;
+    await b.sync(server.client());
+    const taken = conflictName('plan.canvas', mtime);
+    a.create(taken, 'something else');
+    await a.sync(server.client());
+    expect(a.text(taken)).toBe('something else');
+    const names = [...a.contents().keys()].map((key) => key.toLowerCase());
+    expect(names).toHaveLength(3);
+    expect(new Set(names).size).toBe(3);
+  });
+
   test('a renamed note being typed in is not deleted on the server', async () => {
     await share('n.md', 'one');
     await a.rename('n.md', 'm.md');
@@ -406,11 +470,11 @@ describe('questions', () => {
     await share('n.md', 'one');
     server.files.clear();
     server.exists = false;
-    a.type('n.md', () => 'two');
+    a.type('n.md', () => 'one\ntwo');
     expect(await a.sync(server.client())).toMatchObject({ done: [], questions: [{ ask: 'server-empty' }] });
     await a.sync(server.client(), [{ to: 'server-empty', choice: 'upload-vault' }]);
     await settle();
-    expect(a.contents()).toEqual(new Map([['n.md', 'two']]));
+    expect(a.contents()).toEqual(new Map([['n.md', 'one\ntwo']]));
     expect(server.contents()).toEqual(a.contents());
   });
 });

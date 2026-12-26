@@ -119,7 +119,7 @@ export interface RecordStore {
   /** The server's change token after the last clean sync. */
   token(): Promise<string | null>;
   setToken(token: string | null): Promise<void>;
-  /** Files found only on this device while it had no records, that nobody has decided about yet. */
+  /** Files a sync asked about that nobody has decided about yet, or whose answer hasn't been carried out. */
   undecided(): Promise<string[]>;
   setUndecided(keys: string[]): Promise<void>;
 }
