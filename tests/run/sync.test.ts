@@ -1,0 +1,277 @@
+import { beforeEach, describe, expect, test } from 'vitest';
+import { FakeDevice } from '../sim/fake-device.ts';
+import { FakeServer } from '../sim/fake-server.ts';
+
+let server: FakeServer;
+let a: FakeDevice;
+let b: FakeDevice;
+
+/** Both devices sync until nothing is left to do. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 6; i++) for (const device of [a, b]) await device.sync(server.client());
+}
+/** A note both devices have, in step. */
+async function share(key: string, text: string): Promise<void> {
+  a.create(key, text);
+  await settle();
+}
+function expectSame(expected: Record<string, string>): void {
+  const map = new Map(Object.entries(expected));
+  expect(a.contents()).toEqual(map);
+  expect(b.contents()).toEqual(map);
+  expect(server.contents()).toEqual(map);
+}
+
+beforeEach(() => {
+  server = new FakeServer();
+  a = new FakeDevice('Laptop');
+  b = new FakeDevice('Phone');
+});
+
+describe('everyday syncing', () => {
+  test('new, edited, renamed and deleted notes reach the other device', async () => {
+    await share('n.md', 'one');
+    a.create('dir/new.md', 'new');
+    b.type('n.md', () => 'two');
+    await settle();
+    expectSame({ 'n.md': 'two', 'dir/new.md': 'new' });
+    await a.rename('n.md', 'dir/m.md');
+    b.remove('dir/new.md');
+    await settle();
+    expectSame({ 'dir/m.md': 'two' });
+  });
+
+  test('a rename is sent as a move', async () => {
+    await share('n.md', 'one');
+    const id = server.files.get('n.md')?.entry.fileId;
+    await a.rename('n.md', 'm.md');
+    a.type('m.md', (t) => `${t}\nmore`);
+    await settle();
+    expectSame({ 'm.md': 'one\nmore' });
+    expect(server.files.get('m.md')?.entry.fileId).toBe(id);
+    expect(await a.records.renames()).toEqual([]);
+  });
+
+  test('nothing changed costs one request', async () => {
+    await share('n.md', 'one');
+    const before = server.requests;
+    expect((await a.sync(server.client())).outcome).toBe('nothing-changed');
+    expect(server.requests - before).toBe(1);
+  });
+
+  test('one edited note costs at most 5 requests', async () => {
+    await share('n.md', 'one');
+    a.type('n.md', () => 'two');
+    const before = server.requests;
+    expect((await a.sync(server.client())).outcome).toBe('done');
+    expect(server.requests - before).toBeLessThanOrEqual(5);
+    const middle = server.requests;
+    await b.sync(server.client());
+    expect(b.text('n.md')).toBe('two');
+    expect(server.requests - middle).toBeLessThanOrEqual(5);
+  });
+
+  test('a clash is reported, labelled, and ends the same everywhere', async () => {
+    await share('n.md', 'x\nold\ny');
+    a.type('n.md', () => 'x\nmine\ny');
+    b.type('n.md', () => 'x\nyours\ny');
+    await a.sync(server.client());
+    expect((await b.sync(server.client())).clashes).toEqual(['n.md']);
+    await settle();
+    expect(a.text('n.md')).toMatch(/==⚠ On Phone, 2027-.*:==\nyours\n==⚠ On another device, 2027-.*:==\nmine\n==⚠ End/);
+    expect(a.contents()).toEqual(b.contents());
+  });
+
+  test('a daily note opened fresh on a second device takes the filled-in text', async () => {
+    await share('other.md', 'x');
+    a.create('day.md', 'my new template', true);
+    a.type('day.md', () => 'written on the laptop');
+    await a.sync(server.client());
+    b.create('day.md', 'my new template', true);
+    expect((await b.sync(server.client())).clashes).toEqual([]);
+    await settle();
+    expectSame({ 'day.md': 'written on the laptop', 'other.md': 'x' });
+  });
+});
+
+describe('trouble', () => {
+  test('an upload whose reply is lost is recognised next time', async () => {
+    await share('n.md', 'one');
+    a.type('n.md', () => 'two');
+    const report = await a.sync(server.client({ loseReplyAfter: (_n, what) => what === 'write' }));
+    expect(report.outcome).toBe('partial');
+    expect(report.errors.map((e) => e.code)).toEqual(['offline']);
+    expect((await a.sync(server.client())).clashes).toEqual([]);
+    await settle();
+    expectSame({ 'n.md': 'two' });
+  });
+
+  test('a move whose reply is lost is recognised next time', async () => {
+    await share('n.md', 'one');
+    await a.rename('n.md', 'm.md');
+    await a.sync(server.client({ loseReplyAfter: (_n, what) => what === 'move' }));
+    await settle();
+    expectSame({ 'm.md': 'one' });
+  });
+
+  test('typing during a sync survives, whenever it happens', async () => {
+    for (let moment = 1; moment <= 14; moment++) {
+      server = new FakeServer();
+      a = new FakeDevice('Laptop');
+      b = new FakeDevice('Phone');
+      await share('n.md', 'top\nmiddle\nbottom');
+      b.type('n.md', (t) => t.replace('top', 'top from phone'));
+      await b.sync(server.client());
+      a.type('n.md', (t) => t.replace('bottom', 'bottom from laptop'));
+      a.onOperation = (n) => {
+        if (n === moment) a.type('n.md', (t) => t.replace('middle', 'middle typed late'));
+      };
+      await a.sync(server.client());
+      a.onOperation = undefined;
+      if (!a.text('n.md').includes('late')) a.type('n.md', (t) => t.replace('middle', 'middle typed late'));
+      await settle();
+      expectSame({ 'n.md': 'top from phone\nmiddle typed late\nbottom from laptop' });
+    }
+  });
+
+  test('a note being typed in is left for later', async () => {
+    await share('n.md', 'one');
+    a.type('n.md', () => 'two');
+    a.typing.add('n.md');
+    expect((await a.sync(server.client())).outcome).toBe('partial');
+    expect(server.contents().get('n.md')).toBe('one');
+    a.typing.clear();
+    await settle();
+    expectSame({ 'n.md': 'two' });
+  });
+
+  test('a renamed note being typed in is not deleted on the server', async () => {
+    await share('n.md', 'one');
+    await a.rename('n.md', 'm.md');
+    a.typing.add('m.md');
+    await a.sync(server.client());
+    expect(server.contents()).toEqual(new Map([['n.md', 'one']]));
+    a.typing.clear();
+    await settle();
+    expectSame({ 'm.md': 'one' });
+  });
+
+  test('a failed delete is retried and never comes back as a new file', async () => {
+    await share('n.md', 'one');
+    await share('m.md', 'one');
+    a.remove('n.md');
+    const report = await a.sync(server.client({ failBefore: (_n, what) => what === 'delete', as: 'server' }));
+    expect(report.errors).toHaveLength(1);
+    await settle();
+    expectSame({ 'm.md': 'one' });
+  });
+
+  test('one failing file does not stop the others', async () => {
+    for (const key of ['1.md', '2.md', '3.md']) a.create(key, key);
+    let writes = 0;
+    const report = await a.sync(server.client({ failBefore: (_n, what) => what === 'write' && ++writes === 1, as: 'server' }));
+    expect(report.outcome).toBe('partial');
+    expect([...server.contents().keys()]).toEqual(['2.md', '3.md']);
+    await settle();
+    expectSame({ '1.md': '1.md', '2.md': '2.md', '3.md': '3.md' });
+  });
+
+  test('a file that cannot be read here is not treated as deleted', async () => {
+    await share('n.md', 'one');
+    const read = a.read.bind(a);
+    const { SyncError } = await import('../../src/core/errors.ts');
+    a.type('n.md', () => 'two');
+    a.read = async () => {
+      throw new SyncError('unknown', 'locked', 'n.md');
+    };
+    const report = await a.sync(server.client());
+    expect(report.errors.map((e) => e.key)).toEqual(['n.md']);
+    expect(server.contents().get('n.md')).toBe('one');
+    a.read = read;
+    await settle();
+    expectSame({ 'n.md': 'two' });
+  });
+
+  test('a failed listing changes nothing', async () => {
+    await share('n.md', 'one');
+    a.type('n.md', () => 'two');
+    b.remove('n.md');
+    for (const device of [a, b]) {
+      const report = await device.sync(server.client({ failBefore: (_n, what) => what === 'list' }));
+      expect(report).toMatchObject({ outcome: 'partial', done: [] });
+    }
+    expect(server.contents()).toEqual(new Map([['n.md', 'one']]));
+  });
+
+  test('a refused sign-in stops the run and is reported', async () => {
+    a.create('1.md', 'x');
+    a.create('2.md', 'x');
+    const before = server.requests;
+    const report = await a.sync(server.client({ failBefore: (_n, what) => what === 'write', as: 'sign-in' }));
+    expect(report.errors.map((e) => e.code)).toEqual(['sign-in']);
+    expect(server.requests - before).toBe(3);
+  });
+
+  test('an overwritten version is kept first', async () => {
+    await share('n.md', 'one');
+    b.type('n.md', () => 'two');
+    await b.sync(server.client());
+    await a.sync(server.client());
+    expect(a.kept).toEqual([{ key: 'n.md', text: 'one' }]);
+  });
+});
+
+describe('files that cannot be merged', () => {
+  test('two edited canvas files give one file and one conflict copy on both devices', async () => {
+    await share('c.canvas', 'old');
+    a.type('c.canvas', () => 'mine');
+    b.type('c.canvas', () => 'yours, later');
+    await a.sync(server.client());
+    await b.sync(server.client());
+    await settle();
+    const [copy, main] = [...a.contents()];
+    expect(main).toEqual(['c.canvas', 'yours, later']);
+    expect(copy?.[0]).toMatch(/^c \(conflict 2027-.*\)\.canvas$/);
+    expect(copy?.[1]).toBe('mine');
+    expect(b.contents()).toEqual(a.contents());
+    expect(server.contents()).toEqual(a.contents());
+  });
+
+  test('a note that is not valid UTF-8 is never rewritten', async () => {
+    await share('n.md', 'old');
+    const odd = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+    a.files.set('n.md', { bytes: odd, mtime: a.now(), untouched: false });
+    b.type('n.md', () => 'text');
+    await settle();
+    const versions = [...server.files.values()].map((f) => [...f.bytes].join());
+    expect(versions).toHaveLength(2);
+    expect(versions).toContain([...odd].join());
+  });
+});
+
+describe('questions', () => {
+  test('files found only here on a device without records wait for an answer, also later', async () => {
+    await share('n.md', 'one');
+    b.records = new (b.records.constructor as new () => typeof b.records)();
+    b.create('left-over.md', 'deleted elsewhere?');
+    for (let i = 0; i < 3; i++) {
+      expect((await b.sync(server.client())).questions).toEqual([{ ask: 'only-here', keys: ['left-over.md'] }]);
+    }
+    expect([...server.contents().keys()]).toEqual(['n.md']);
+    await b.sync(server.client(), [{ to: 'only-here', choice: 'trash', keys: ['left-over.md'] }]);
+    await settle();
+    expectSame({ 'n.md': 'one' });
+  });
+
+  test('a server folder that vanished stops the sync until answered', async () => {
+    await share('n.md', 'one');
+    server.files.clear();
+    server.exists = false;
+    a.type('n.md', () => 'two');
+    expect(await a.sync(server.client())).toMatchObject({ done: [], questions: [{ ask: 'server-empty' }] });
+    await a.sync(server.client(), [{ to: 'server-empty', choice: 'upload-vault' }]);
+    await settle();
+    expect(a.contents()).toEqual(new Map([['n.md', 'two']]));
+    expect(server.contents()).toEqual(a.contents());
+  });
+});
