@@ -73,7 +73,8 @@ A file has "changed here" if its size or time differ from the record *and* its h
 - **Quick check:** ask for the ETag of the vault's top folder. Nextcloud updates it whenever anything inside changes. If it matches and nothing changed here, the sync is done.
 - **Otherwise** go down only into folders whose ETag changed.
 - **Its own unfinished work:** before an upload, the device notes what it sends and what it had; before writing or moving a file here, it notes what is coming. If a reply is lost or the app dies in between, the next sync recognises its own work instead of taking it for someone else's edit.
-- **Full listing** on first use, after an interrupted sync, and once a day as a cross-check.
+- **Full listing** on first use, and once a day as a cross-check. After an interrupted sync, going into changed folders is enough: what is remembered about a folder is only what the server said about it.
+- **A listing counts only if nothing changed on the server while it was made.** Otherwise a file being moved between two folders could be missed in both, and look deleted.
 
 ### Which files take part
 
@@ -201,7 +202,7 @@ Planner and Merge being pure is what makes goal 1 testable.
 
 - **Simulator:** several pretend devices and a pretend server make random edits, renames, deletes, crashes, clock errors and failed requests, thousands of runs per build. After each run: every typed line still exists somewhere, and all devices end up identical. When only one person edits, everyone ends up with exactly their files, so removed text stays removed and nothing is doubled.
 - **Planner and Merge:** a test per row of the behaviour above, plus one per ticket in the table. Merge is also run over copies of the vault's real daily notes, paired with the template and with each other.
-- **Real server tests** against a throwaway Nextcloud 35 in Docker on this PC, never the real server: odd filenames, pieces, `If-Match` refusals, revoked password, 429 and 503.
+- **Real server tests** against a real Nextcloud 35, with an account made for the tests and nothing else in it, never the vault's own server: odd filenames, pieces, `If-Match` refusals, and simulator histories. What could disturb a server in use (a revoked password, 429 and 503, a restored backup) runs against a pretend Nextcloud on this PC.
 - **Trial:** two copies of the vault on this PC, then the iPhone, all using a separate Nextcloud folder. The real vault stays on Remotely Save.
 - **Switch the real vault** after two weeks of trial use with no lost text and no unexplained error, and after a full backup.
 
@@ -215,7 +216,7 @@ Planner and Merge being pure is what makes goal 1 testable.
 ## Order of work
 
 1. Planner, Merge, Records and the simulator.
-2. HTTP and Nextcloud storage, against the Docker server.
+2. HTTP and Nextcloud storage, against the test account.
 3. The plugin on desktop: connecting, syncing, status, safety brakes. Trial starts.
 4. iPhone and settings sync.
 5. Switch the real vault.
@@ -226,7 +227,7 @@ Libraries, file layout, build tooling, exact wording and icons, IndexedDB layout
 
 ## Known limits
 
-- A server restored from a backup keeps its file ids, so it doesn't look replaced, and the restored files look like newer versions. The versions they replace go to the safety store. Step 2 should check whether Nextcloud's data fingerprint, meant for this, can be used.
+- A server restored from a backup keeps its file ids, so it is noticed only if the admin then runs Nextcloud's `maintenance:data-fingerprint`, as its manual asks. Without it, the restored files look like newer versions, and the versions they replace go to the safety store.
 - Folders whose names differ only in case aren't noticed yet on a Mac or iPhone. No text is lost, but their files end up under one spelling. To be settled in step 3.
 - Files changed directly on the server's disk, bypassing Nextcloud, aren't noticed until Nextcloud rescans. That is true of every Nextcloud client.
 - Edits on an iPhone reach the server only while Obsidian is open there.
