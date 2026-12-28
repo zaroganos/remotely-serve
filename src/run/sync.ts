@@ -96,7 +96,7 @@ class Round {
       for (const rename of renames.others) await records.removeRename(rename);
       token = await storage.changeToken();
       if (first && this.#answers.length === 0 && token === (await records.token()) && this.#nothingChangedHere(local)) return 'nothing-changed';
-      remote = await storage.list();
+      remote = (await storage.list())?.entries ?? null;
     } catch (error) {
       this.#report.errors.push(asSyncError(error));
       return 'stopped';

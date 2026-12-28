@@ -59,15 +59,25 @@ export interface Rename {
   to: string;
 }
 
+export interface Listing {
+  entries: RemoteEntry[];
+  /** Changes when the server was restored from a backup. Empty if the server doesn't say. */
+  restoreMark: string;
+}
+
 /** The server side. Every method throws `SyncError`. */
 export interface Storage {
   /** Differs whenever anything inside has changed. */
   changeToken(): Promise<string>;
   /** The complete listing, or a throw; never part of it. `null` means the folder doesn't exist. */
-  list(): Promise<RemoteEntry[] | null>;
+  list(): Promise<Listing | null>;
   read(key: string): Promise<{ bytes: Uint8Array; entry: RemoteEntry }>;
-  /** `ifMatch: null` means the file must not exist yet. Throws `changed` when the condition fails. */
+  /**
+   * `ifMatch: null` means the file must not exist yet. Throws `changed` when the condition fails.
+   * The entry describes what this request stored. If that can't be proved, its `etag` is `''`, which matches nothing.
+   */
   write(key: string, bytes: Uint8Array, options: { mtime: number; ifMatch: string | null }): Promise<RemoteEntry>;
+  /** Never replaces a file. The entry is as for `write`. */
   move(from: string, to: string, options: { ifMatch: string }): Promise<RemoteEntry>;
   delete(key: string, options: { ifMatch: string }): Promise<void>;
 }

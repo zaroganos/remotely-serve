@@ -1,4 +1,5 @@
 import { SyncError } from '../../src/core/errors.ts';
+import { normalizeKey } from '../../src/core/keys.ts';
 import type { RemoteEntry, Storage } from '../../src/core/types.ts';
 
 export interface Faults {
@@ -19,6 +20,8 @@ interface Stored {
 export class FakeServer {
   files = new Map<string, Stored>();
   exists = true;
+  /** A new one says that the server was restored from a backup. */
+  restoreMark = '';
   /** Some servers do. */
   movesChangeEtag = false;
   requests = 0;
@@ -50,11 +53,12 @@ export class FakeServer {
     };
 
     return {
-      changeToken: () => request('changeToken', () => (this.exists ? `token${this.#counter}` : 'missing')),
-      list: () => request('list', () => (this.exists ? [...this.files.values()].map((f) => ({ ...f.entry })) : null)),
+      changeToken: () => request('changeToken', () => (this.exists ? `${this.restoreMark} token${this.#counter}` : 'missing')),
+      list: () => request('list', () => (this.exists ? { entries: [...this.files.values()].map((f) => ({ ...f.entry })), restoreMark: this.restoreMark } : null)),
       read: (key) => request('read', () => ({ bytes: get(key).bytes.slice(), entry: { ...get(key).entry } })),
-      write: (key, bytes, { mtime, ifMatch }) =>
+      write: (name, bytes, { mtime, ifMatch }) =>
         request('write', () => {
+          const key = normalizeKey(name);
           check(key, ifMatch);
           const fileId = this.files.get(key)?.entry.fileId ?? next('id');
           const entry = { key, etag: next('etag'), fileId, size: bytes.length, mtime: Math.floor(mtime / 1000) * 1000 };
