@@ -34,10 +34,10 @@ describe('folders', () => {
     expect(names(await list('vault', '1'))).toEqual(['vault/', 'vault/a/']);
   });
   test('must exist before a file goes in', async () => {
-    expect((await create('vault/n.md')).status).toBe(409);
+    expect((await create('vault/n.md')).status).toBe(404);
     await send('MKCOL', 'vault');
     expect((await create('vault/n.md')).status).toBe(201);
-    expect((await create('vault/a/n.md')).status).toBe(409);
+    expect((await create('vault/a/n.md')).status).toBe(404);
   });
   test('that are missing are not found', async () => {
     expect((await send('PROPFIND', 'vault', { depth: '0' }, PROPFIND_BODY)).status).toBe(404);
@@ -70,6 +70,15 @@ describe('with a file two folders down', () => {
     await send('PUT', 'vault/a/b/n.md', { 'if-match': etagOf(put) }, 'two');
     const after = await etags();
     expect([...after.keys()].filter((k) => after.get(k) !== before.get(k))).toEqual(['vault/', 'vault/a/', 'vault/a/b/', 'vault/a/b/n.md']);
+  });
+  test('a folder never gets an old ETag back, even if its content is as before', async () => {
+    const etag = async (): Promise<string | undefined> => (await list('vault', '0'))[0]?.etag;
+    const before = await etag();
+    expect(await etag()).toBe(before);
+    const extra = await create('vault/c/x.md');
+    await etag();
+    await send('DELETE', 'vault/c/x.md', { 'if-match': etagOf(extra) });
+    expect(await etag()).not.toBe(before);
   });
   test('conditions are checked', async () => {
     expect((await create('vault/a/b/n.md')).status).toBe(412);

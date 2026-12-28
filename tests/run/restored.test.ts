@@ -46,6 +46,17 @@ test('the first mark a device ever sees means nothing', async () => {
   expect(report.done).toMatchObject([{ do: 'delete-remote', key: '1.md' }]);
 });
 
+test('nor does a restore that is noticed while the folder is empty get forgotten', async () => {
+  const backup = server.backUp();
+  a.type('1.md', (text) => `${text}\nwritten after the backup`);
+  await settle();
+  server.restore(new Map(), 'restored');
+  for (const device of [a, b]) expect((await device.sync(server.client())).questions).toEqual([{ ask: 'server-empty' }]);
+  server.restore(backup, 'restored');
+  await settle();
+  for (const side of [a, b, server]) expect(side.contents().get('1.md')).toBe('text of 1.md\nwritten after the backup');
+});
+
 test('a new mark is dealt with once', async () => {
   server.restore(server.backUp(), 'restored');
   await settle();

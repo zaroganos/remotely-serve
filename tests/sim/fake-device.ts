@@ -3,7 +3,7 @@ import { sha256 } from '../../src/core/hash.ts';
 import type { LocalFiles, LocalStat, RecordStore, Storage } from '../../src/core/types.ts';
 import type { Answer } from '../../src/plan/brakes.ts';
 import { MemoryRecords } from '../../src/records/memory.ts';
-import { syncOnce, type SyncReport } from '../../src/run/sync.ts';
+import { syncOnce, type SyncOptions, type SyncReport } from '../../src/run/sync.ts';
 
 interface Held {
   bytes: Uint8Array;
@@ -27,6 +27,8 @@ export class FakeDevice implements LocalFiles {
   templates: string[] = [];
   /** How many files a sync works on at the same time. */
   atOnce = 4;
+  /** The time as the sync sees it. */
+  clock = 1_800_000_000_000;
   /** Called before each file or record operation of a sync, counting from 1. May edit the vault, or throw to simulate a crash. */
   onOperation: ((n: number) => void) | undefined;
   #operations = 0;
@@ -66,11 +68,12 @@ export class FakeDevice implements LocalFiles {
     return 1_800_000_000_000 + ++FakeDevice.ticks * 1000 + this.#clockOffset;
   }
 
-  sync(storage: Storage, answers: Answer[] = []): Promise<SyncReport> {
+  sync(storage: Storage, answers: Answer[] = [], options?: SyncOptions): Promise<SyncReport> {
     this.#operations = 0;
     return syncOnce(
-      { atOnce: this.atOnce, storage, files: this, records: this.#watched(this.records), deviceName: this.name, templates: async () => this.templates, formatTime: (ms) => new Date(ms).toISOString().slice(0, 16) },
+      { atOnce: this.atOnce, now: () => this.clock, storage, files: this, records: this.#watched(this.records), deviceName: this.name, templates: async () => this.templates, formatTime: (ms) => new Date(ms).toISOString().slice(0, 16) },
       answers,
+      options,
     );
   }
 

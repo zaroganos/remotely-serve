@@ -1,5 +1,5 @@
 import { openDB, type DBSchema } from 'idb';
-import type { Arrival, FileRecord, RecordStore, Rename, Sent } from '../core/types.ts';
+import type { Arrival, FileRecord, RecordStore, Rename, Sent, Setback } from '../core/types.ts';
 import type { Folder, FolderMemory } from '../nextcloud/listing.ts';
 
 interface Schema extends DBSchema {
@@ -7,7 +7,7 @@ interface Schema extends DBSchema {
   sent: { key: string; value: Sent };
   arriving: { key: string; value: Arrival };
   renames: { key: number; value: Rename };
-  state: { key: 'token' | 'undecided' | 'restoreMark'; value: string | string[] };
+  state: { key: 'token' | 'undecided' | 'restoreMark' | 'setbacks'; value: string | string[] | Setback[] };
 }
 
 /** Records kept in IndexedDB. Each vault has its own database, so one can't be mistaken for another. */
@@ -57,6 +57,10 @@ export async function openIdbRecords(vaultId: string): Promise<RecordStore> {
       await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
       if (mark !== undefined) await tx.objectStore('state').put(mark, 'restoreMark');
       await tx.done;
+    },
+    setbacks: async () => ((await db.get('state', 'setbacks')) as Setback[] | undefined) ?? [],
+    async setSetbacks(setbacks) {
+      await db.put('state', setbacks, 'setbacks');
     },
     restoreMark: async () => ((await db.get('state', 'restoreMark')) as string | undefined) ?? null,
     async setRestoreMark(mark) {

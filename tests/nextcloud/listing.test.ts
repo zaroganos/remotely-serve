@@ -94,8 +94,8 @@ describe('requests', () => {
     expect(await requests(check)).toEqual(['PROPFIND vault', 'PROPFIND vault', 'PROPFIND vault']);
     expect(await keys()).toEqual(onServer().filter((k) => !k.startsWith('_')));
     storage = connect();
-    await put('top.md', 'edited');
     expect(await keys()).toEqual(onServer());
+    expect(await requests(check)).toHaveLength(1);
   });
 });
 
@@ -132,6 +132,25 @@ describe('the listing is right', () => {
     folders = new MemoryFolders();
     storage = connect();
     expect(await keys()).toEqual(onServer());
+  });
+  test('from a server that never finishes listing everything', async () => {
+    const patient: number[] = [];
+    const http = new HttpClient({
+      send: (request) => (request.headers['depth'] === 'infinity' ? new Promise(() => {}) : nodeSend(request)),
+      timer: (ms, ring) => (ms > 60_000 && (patient.push(ms), ring()), () => {}),
+    });
+    folders = new MemoryFolders();
+    storage = connect({ http });
+    expect(await keys()).toEqual(onServer());
+    expect(patient).toHaveLength(1);
+  });
+  test('or there is none, when the reply is about another folder', async () => {
+    folders = new MemoryFolders();
+    storage = connect({ http: new HttpClient({ send: async (request) => {
+      const reply = await nodeSend(request);
+      return { ...reply, bytes: new TextEncoder().encode(new TextDecoder().decode(reply.bytes).replaceAll('/files/ada/', '/files/bob/')) };
+    } }) });
+    await expect(storage.list()).rejects.toMatchObject({ code: 'server' });
   });
   test('an empty folder is not taken for one that was left out, more than once', async () => {
     await put('empty/x.md');

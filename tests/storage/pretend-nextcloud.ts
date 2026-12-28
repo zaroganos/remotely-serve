@@ -44,6 +44,7 @@ export class PretendNextcloud {
   readonly log: string[] = [];
   readonly #folders = new Set<string>();
   readonly #ids = new Map<string, string>();
+  readonly #looks = new Map<string, { content: string; etag: string }>();
   readonly #checksums = new Map<string, { etag: string; checksum: string }>();
   readonly #server: Server;
   #n = 0;
@@ -142,13 +143,18 @@ export class PretendNextcloud {
   #etag({ fileId, mtime, size }: { fileId: string; mtime: number; size: number }): string {
     return createHash('md5').update(`${mtime} ${fileId} ${size}`).digest('hex');
   }
-  /** Follows from everything inside, so it changes whenever anything inside does. */
+  /** A new one whenever anything inside has changed since the last look. */
   #folderEtag(path: string): string {
     const inside = (p: string): boolean => path === '' || p.startsWith(`${path}/`);
     const hash = createHash('sha1').update(path);
     for (const f of [...this.#allFolders()].filter(inside).sort()) hash.update(`\n${f}/`);
     for (const [key, { entry }] of [...this.files.files].sort(([a], [b]) => (a < b ? -1 : 1))) if (inside(`${this.folder}/${key}`)) hash.update(`\n${key} ${entry.etag}`);
-    return hash.digest('hex').slice(0, 13);
+    const content = hash.digest('hex');
+    const last = this.#looks.get(path);
+    if (last?.content === content) return last.etag;
+    const etag = randomBytes(7).toString('hex'); // never one it had before
+    this.#looks.set(path, { content, etag });
+    return etag;
   }
   #id(raw: string): string {
     if (!this.#ids.has(raw)) this.#ids.set(raw, `${String(this.#ids.size + 1).padStart(8, '0')}ocpretend`);
@@ -197,8 +203,9 @@ export class PretendNextcloud {
   async #put(asked: Asked): Promise<Reply> {
     const condition = this.#condition(asked);
     if (condition === undefined) return problem(400, 'A write without a condition');
-    const refused = this.#refuseName(asked.path) ?? this.#needParent(asked.path);
+    const refused = this.#refuseName(asked.path);
     if (refused) return refused;
+    if (this.#needParent(asked.path)) return problem(404, `File with name /${parentOf(asked.path)} could not be located`);
     const had = this.#file(asked.path);
     if (condition !== null && had?.etag !== condition) return problem(412, 'None of the specified ETags matched');
     const entry = await this.#store(asked.path, asked.body, had && condition !== null ? had.realEtag : null, asked.headers);

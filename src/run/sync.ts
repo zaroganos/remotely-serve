@@ -1,7 +1,7 @@
-import { SyncError } from '../core/errors.ts';
+import { stopsEverything, SyncError, type SyncErrorCode } from '../core/errors.ts';
 import { sha256 } from '../core/hash.ts';
 import { conflictName, isMergeable } from '../core/keys.ts';
-import type { FileRecord, LocalEntry, LocalFiles, Listing, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage, Upload } from '../core/types.ts';
+import type { FileRecord, LocalEntry, LocalFiles, Listing, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Setback, Storage, Upload } from '../core/types.ts';
 import { mergeNote, type MergeInput } from '../merge/merge-note.ts';
 import { applyBrakes, serverReplaced, type Answer, type Question } from '../plan/brakes.ts';
 import { runPool } from './pool.ts';
@@ -18,6 +18,12 @@ export interface SyncDeps {
   formatTime: (ms: number) => string;
   /** How many files to work on at the same time. */
   atOnce?: number;
+  now?: () => number;
+}
+
+export interface SyncOptions {
+  /** The person asked for this sync, so also try what recently didn't work. */
+  insist?: boolean;
 }
 
 export interface SyncReport {
@@ -34,8 +40,12 @@ export interface SyncReport {
 /** A file can change under a sync's feet. It is then planned again, this many times at most. */
 const ROUNDS = 3;
 
+const HOUR = 3_600_000;
+/** How long to leave a file alone after a problem that is likely to stay. It is still reported. */
+const WAIT: Partial<Record<SyncErrorCode, number>> = { refused: 24 * HOUR, 'no-space': HOUR, 'too-slow': HOUR };
+
 /** Brings this device and the server in step, once. */
-export async function syncOnce(deps: SyncDeps, answers: Answer[] = []): Promise<SyncReport> {
+export async function syncOnce(deps: SyncDeps, answers: Answer[] = [], { insist = false }: SyncOptions = {}): Promise<SyncReport> {
   const report: SyncReport = { outcome: 'done', done: [], clashes: [], questions: [], notices: [], errors: [] };
   let result: RoundResult = 'again';
   /** Files that turned out different from what their record led us to expect. */
@@ -43,7 +53,7 @@ export async function syncOnce(deps: SyncDeps, answers: Answer[] = []): Promise<
   for (let n = 1; n <= ROUNDS && result === 'again'; n++) {
     report.errors = []; // what failed before either works now or fails again
     const round = new Round(deps, answers, report, surprising);
-    result = await round.run(n === 1);
+    result = await round.run(n === 1, insist && n === 1);
     if (n === ROUNDS && result === 'again') report.errors.push(...round.stillChanging);
   }
   if (result === 'nothing-changed') return { ...report, outcome: 'nothing-changed' };
@@ -79,8 +89,8 @@ class Round {
     this.#surprising = surprising;
   }
 
-  async run(first: boolean): Promise<RoundResult> {
-    const { storage, files, records, atOnce = 4 } = this.#deps;
+  async run(first: boolean, insist: boolean): Promise<RoundResult> {
+    const { storage, files, records, atOnce = 4, now = Date.now } = this.#deps;
     let token: string;
     let listing: Listing | null;
     for (const record of await records.all()) this.#records.set(record.key, record);
@@ -108,15 +118,18 @@ class Round {
     const remote = listing?.entries ?? null;
     const mark = await records.restoreMark();
     const restored = listing !== null && mark !== null && listing.restoreMark !== mark;
-    if (serverReplaced({ remote, records: [...this.#records.values()], restored }, this.#answers)) {
+    const replaced = serverReplaced({ remote, records: [...this.#records.values()], restored }, this.#answers);
+    if (replaced) {
       await records.clear();
       this.#records.clear();
       this.#sent.clear();
       this.#renames = [];
       undecidedBefore = [];
     }
-    // Only now: if the app dies before the records are dropped, the next sync must notice again.
-    if (listing && listing.restoreMark !== mark) await records.setRestoreMark(listing.restoreMark);
+    // Only once the records are dropped. Until then, for example while the folder is empty, every sync must notice again.
+    if (listing && listing.restoreMark !== mark && (replaced || !restored || this.#records.size === 0)) {
+      await records.setRestoreMark(listing.restoreMark);
+    }
     const known = [...this.#records.values()];
     const plan = makePlan({ local, remote: remote ?? [], records: known, renames: this.#renames, caseInsensitive: files.caseInsensitive });
     const { actions, questions, ...braked } = applyBrakes(plan, { local, remote, records: known, undecided: undecidedBefore }, this.#answers);
@@ -127,7 +140,16 @@ class Round {
     const nameClashes = plan.notices.filter((n) => n.about !== 'edit-beat-delete');
     this.#report.notices = [...this.#report.notices.filter((n) => n.about === 'edit-beat-delete'), ...nameClashes];
 
-    const skip = new Set([...unreadable, ...local.map((f) => f.key).filter((key) => files.beingTyped(key))]);
+
+    const hashes = new Map(local.map((f) => [f.key, f.hash]));
+    const etags = new Map(remote?.map((f) => [f.key, f.etag]));
+    const versionsOf = (key: string): string => `${hashes.get(key) ?? ''} ${etags.get(key) ?? ''}`;
+    const before = insist ? [] : await records.setbacks();
+    const setbacks = new Map(before.filter((s) => s.versions === versionsOf(s.key) && now() - s.at < (WAIT[s.code] ?? 0)).map((s) => [s.key, s]));
+    if (setbacks.size !== before.length) await records.setSetbacks([...setbacks.values()]);
+    for (const { code, message, key } of setbacks.values()) this.#report.errors.push(new SyncError(code, message, key));
+
+    const skip = new Set([...unreadable, ...setbacks.keys(), ...local.map((f) => f.key).filter((key) => files.beingTyped(key))]);
     const carryOut = async (action: Action): Promise<'go-on' | 'stop'> => {
       const names = 'from' in action ? [action.from, action.to] : [action.key];
       if (!('from' in action) && this.#notMoved.has(action.key)) return 'go-on';
@@ -136,8 +158,15 @@ class Round {
         for (const key of names) this.#notMoved.add(key);
         return 'go-on';
       }
-      const result = await this.#attempt(action);
-      if (result !== 'done') return result === 'stop' ? 'stop' : 'go-on';
+      const problem = await this.#attempt(action);
+      if (problem) {
+        const key = 'from' in action ? action.to : action.key;
+        if (WAIT[problem.code]) {
+          setbacks.set(key, { key, versions: versionsOf(key), code: problem.code, message: problem.message, at: now() });
+          await records.setSetbacks([...setbacks.values()]);
+        }
+        return stopsEverything(problem.code) ? 'stop' : 'go-on';
+      }
       // Only now is a question about this file settled. If the sync is interrupted before, it is asked again.
       if (names.some((key) => undecided.delete(key))) await records.setUndecided([...undecided]);
       if (!('from' in action) && cameBack.has(action.key) && this.#records.has(action.key)) {
@@ -213,11 +242,12 @@ class Round {
     return this.#renames.length === 0 && local.length === this.#records.size && local.every((f) => this.#records.get(f.key)?.hash === f.hash);
   }
 
-  async #attempt(action: Action): Promise<'done' | 'failed' | 'stop'> {
+  /** Carries out one action. Returns what went wrong, if anything. */
+  async #attempt(action: Action): Promise<SyncError | null> {
     try {
       await this.#act(action);
       this.#report.done.push(action);
-      return 'done';
+      return null;
     } catch (error) {
       const problem = asSyncError(error);
       if ('from' in action) this.#notMoved.add(action.from).add(action.to);
@@ -225,12 +255,11 @@ class Round {
         this.#again = true;
         this.stillChanging.push(problem);
         for (const key of 'from' in action ? [action.from, action.to] : [action.key]) this.#surprising.add(key);
-        return 'failed';
+      } else if (!stopsEverything(problem.code) || !this.#report.errors.some((e) => e.code === problem.code)) {
+        // What stops everything is said once, not for every file that was under way.
+        this.#report.errors.push(problem);
       }
-      const stop = problem.code === 'sign-in' || problem.code === 'offline';
-      // What stops everything is said once, not for every file that was under way.
-      if (!stop || !this.#report.errors.some((e) => e.code === problem.code)) this.#report.errors.push(problem);
-      return stop ? 'stop' : 'failed';
+      return problem;
     }
   }
 

@@ -17,14 +17,20 @@ export interface Expectation {
   /** Completes "Could not …" in error messages. */
   doing: string;
   key?: string;
-  /** How long the server may take to start answering, in ms. */
+  /** How long the server may take to answer, in ms, not counting the time to transfer the content. */
   patience?: number;
+  /** How many bytes the reply will bring, if it may be many. */
+  size?: number;
 }
 
 const RETRY_WAITS = [1000, 2000, 4000, 8000];
 /** If the server asks for a longer wait than this, the next sync tries again instead. */
 const LONGEST_WAIT = 60_000;
 const SUCCESSES_TO_SPEED_UP = 20;
+/** The slowest line on which a file still arrives, in bytes per second. */
+const SLOWEST = 50_000;
+/** What took longer than this isn't tried again in the same sync. Nothing can be aborted, so tries would compete. */
+const ONE_TRY_ONLY = 60_000;
 
 interface Problem {
   code: SyncErrorCode;
@@ -65,14 +71,18 @@ export class HttpClient {
    * A request without a reply may still be carried out by the server, even after the next try. So every request that
    * changes something must be conditional.
    */
-  async request(request: HttpRequest, { ok, doing, key, patience = 30_000 }: Expectation): Promise<HttpResponse> {
+  async request(request: HttpRequest, { ok, doing, key, patience = 30_000, size = 0 }: Expectation): Promise<HttpResponse> {
+    // The reply only comes when it is complete, so the time has to cover the transfer.
+    const time = patience + Math.ceil(((request.body?.length ?? 0) + size) / SLOWEST) * 1000;
     const fail = ({ code, says }: Problem): never => {
       throw new SyncError(code, `Could not ${doing}: ${says}`, key);
     };
     for (let attempt = 0; ; attempt++) {
-      const response = await this.#oneTurn(request, patience);
+      const result = await this.#oneTurn(request, time);
+      const response = result === 'timeout' ? null : result;
       if (response && ok.includes(response.status)) return response;
       if (this.#signedOut) return fail({ code: 'sign-in', says: 'the server no longer accepts this sign-in', passing: false });
+      if (result === 'timeout' && time > ONE_TRY_ONLY) return fail({ code: 'too-slow', says: 'it took too long', passing: false });
 
       const problem = problemOf(response);
       const wait = waitAsked(response) ?? (RETRY_WAITS[attempt] ?? 0) * (0.5 + this.#random());
@@ -81,13 +91,13 @@ export class HttpClient {
     }
   }
 
-  /** Waits for a place and sends the request once. `null` means no reply came. */
-  async #oneTurn(request: HttpRequest, patience: number): Promise<HttpResponse | null> {
+  /** Waits for a place and sends the request once. `null` means that it failed without a reply. */
+  async #oneTurn(request: HttpRequest, time: number): Promise<HttpResponse | 'timeout' | null> {
     if (this.#underWay >= this.#limit) await new Promise<void>((resolve) => this.#waiting.push(resolve));
     else this.#underWay++;
     try {
       if (this.#signedOut) return null;
-      const response = await this.#sendInTime(request, patience);
+      const response = await this.#sendInTime(request, time);
       this.#learnFrom(response);
       return response;
     } finally {
@@ -99,22 +109,23 @@ export class HttpClient {
     }
   }
 
-  #sendInTime(request: HttpRequest, patience: number): Promise<HttpResponse | null> {
-    const time = patience + Math.ceil((request.body?.length ?? 0) / 100_000) * 1000;
+  #sendInTime(request: HttpRequest, time: number): Promise<HttpResponse | 'timeout' | null> {
     return new Promise((resolve) => {
-      const cancel = this.#timer(time, () => resolve(null));
+      const cancel = this.#timer(time, () => resolve('timeout'));
       this.#send(request)
         .then(resolve, () => resolve(null))
         .finally(cancel);
     });
   }
 
-  #learnFrom(response: HttpResponse | null): void {
-    if (response?.status === 401) this.#signedOut = true;
-    if (response?.status === 429 || response?.status === 503) {
+  #learnFrom(response: HttpResponse | 'timeout' | null): void {
+    if (response === null) return;
+    const status = response === 'timeout' ? 503 : response.status;
+    if (status === 401) this.#signedOut = true;
+    if (status === 429 || status === 503) {
       this.#limit = Math.max(1, Math.floor(this.#limit / 2));
       this.#successes = 0;
-    } else if (response && response.status < 400 && ++this.#successes >= SUCCESSES_TO_SPEED_UP) {
+    } else if (status < 400 && ++this.#successes >= SUCCESSES_TO_SPEED_UP) {
       this.#limit = Math.min(this.#most, this.#limit + 1);
       this.#successes = 0;
     }
@@ -125,7 +136,7 @@ function problemOf(response: HttpResponse | null): Problem {
   if (!response) return { code: 'offline', says: 'no reply from the server', passing: true };
   const { status, headers } = response;
   const problem = (code: SyncErrorCode, says: string, passing = false): Problem => ({ code, says: messageIn(response) ?? says, passing });
-  if (headers['x-nextcloud-maintenance-mode'] === '1') return { code: 'server', says: 'the server is in maintenance mode', passing: false };
+  if (headers['x-nextcloud-maintenance-mode'] === '1') return { code: 'maintenance', says: 'the server is in maintenance mode', passing: false };
   switch (status) {
     case 403:
     case 415:

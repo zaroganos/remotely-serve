@@ -74,6 +74,15 @@ describe.each<[string, () => Promise<RecordStore>]>([
     expect(await store.restoreMark()).toBe('mark');
   });
 
+  test('setbacks are remembered until everything is forgotten', async () => {
+    const setback = { key: 'a', versions: 'h ', code: 'refused' as const, message: 'no', at: 5 };
+    expect(await store.setbacks()).toEqual([]);
+    await store.setSetbacks([setback]);
+    expect(await store.setbacks()).toEqual([setback]);
+    await store.clear();
+    expect(await store.setbacks()).toEqual([]);
+  });
+
   test('undecided files are remembered', async () => {
     expect(await store.undecided()).toEqual([]);
     await store.setUndecided(['a', 'b']);

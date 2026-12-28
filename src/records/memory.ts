@@ -1,4 +1,4 @@
-import type { Arrival, FileRecord, RecordStore, Rename, Sent } from '../core/types.ts';
+import type { Arrival, FileRecord, RecordStore, Rename, Sent, Setback } from '../core/types.ts';
 
 /** Records that last as long as the object. Used by the tests and the simulator. */
 export class MemoryRecords implements RecordStore {
@@ -7,6 +7,7 @@ export class MemoryRecords implements RecordStore {
   #arriving = new Map<string, Arrival>();
   #renames: Rename[] = [];
   #restoreMark: string | null = null;
+  #setbacks: Setback[] = [];
   #token: string | null = null;
   #undecided: string[] = [];
 
@@ -46,6 +47,12 @@ export class MemoryRecords implements RecordStore {
   async removeArriving(key: string): Promise<void> {
     this.#arriving.delete(key);
   }
+  async setbacks(): Promise<Setback[]> {
+    return [...this.#setbacks];
+  }
+  async setSetbacks(setbacks: Setback[]): Promise<void> {
+    this.#setbacks = [...setbacks];
+  }
   async restoreMark(): Promise<string | null> {
     return this.#restoreMark;
   }
@@ -56,6 +63,7 @@ export class MemoryRecords implements RecordStore {
     this.#records.clear();
     this.#sent.clear();
     this.#arriving.clear();
+    this.#setbacks = [];
     this.#renames = [];
     this.#token = null;
     this.#undecided = [];

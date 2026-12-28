@@ -40,6 +40,7 @@ interface Stored {
 /** Nextcloud refuses times up to one day after the start of 1970. */
 const EARLIEST_TIME = 86_401_000;
 const READS = 3;
+const BIG = 1_000_000;
 /** Listing a big vault in one request takes the server many seconds. */
 const LISTING_TIME = 120_000;
 
@@ -53,6 +54,7 @@ export class NextcloudStorage implements Storage {
   readonly #authorization: string;
   readonly #listing: FolderListing;
   readonly #pieceSize: number;
+  #lastBig: Promise<void> = Promise.resolve();
   /** What this device last saw of each file. Only used if the ETag proves that it is still right. */
   #seen = new Map<string, RemoteEntry>();
   /** Folders made or found by this device. */
@@ -78,15 +80,24 @@ export class NextcloudStorage implements Storage {
   }
 
   async read(key: string): Promise<{ bytes: Uint8Array; entry: RemoteEntry }> {
+    let incomplete = false;
     for (let i = 0; i < READS; i++) {
-      const { bytes, headers } = await this.#request('GET', this.#paths.url(key), {}, { ok: [200], doing: `download ${key}`, key });
+      const size = this.#seen.get(key)?.size ?? 0;
+      const { bytes, headers } = await this.#inTurn(size, () => this.#request('GET', this.#paths.url(key), {}, { ok: [200], doing: `download ${key}`, key, size }));
       const entry = await this.#versionOf(key, etagOf(headers));
-      if (entry) return { bytes, entry: { ...entry, size: bytes.length } };
+      if (entry?.size === bytes.length) return { bytes, entry };
+      incomplete = entry !== null;
     }
+    // A proxy may end a reply early. Taken for the file, it would replace the whole one here, and then everywhere.
+    if (incomplete) throw new SyncError('server', `Could not download ${key}: it keeps arriving incomplete`, key);
     throw new SyncError('changed', `${key} keeps changing on the server`, key);
   }
 
-  async write(key: string, bytes: Uint8Array, { mtime, ifMatch }: { mtime: number; ifMatch: string | null }): Promise<RemoteEntry> {
+  write(key: string, bytes: Uint8Array, options: { mtime: number; ifMatch: string | null }): Promise<RemoteEntry> {
+    return this.#inTurn(bytes.length, () => this.#write(key, bytes, options));
+  }
+
+  async #write(key: string, bytes: Uint8Array, { mtime, ifMatch }: { mtime: number; ifMatch: string | null }): Promise<RemoteEntry> {
     const condition = versionToReplace(key, ifMatch);
     const stored: Stored = { key, size: bytes.length, mtime: await this.#newTime(key, mtime, ifMatch), checksum: `SHA256:${await sha256(bytes)}` };
     const headers = { 'x-oc-mtime': String(stored.mtime / 1000), 'oc-checksum': stored.checksum };
@@ -124,6 +135,20 @@ export class NextcloudStorage implements Storage {
 
   async delete(key: string, { ifMatch }: { ifMatch: string }): Promise<void> {
     await this.#request('DELETE', this.#paths.url(key), versionToReplace(key, ifMatch), { ok: [200, 204], doing: `delete ${key}`, key });
+  }
+
+  /** Big files go one at a time: together they would share the line and time out, and fill a phone's memory. */
+  async #inTurn<T>(size: number, work: () => Promise<T>): Promise<T> {
+    if (size <= BIG) return work();
+    const before = this.#lastBig;
+    let done = (): void => {};
+    this.#lastBig = new Promise((resolve) => (done = resolve));
+    await before;
+    try {
+      return await work();
+    } finally {
+      done();
+    }
   }
 
   #request(method: string, url: string, headers: Record<string, string>, expect: Parameters<HttpClient['request']>[1], body?: HttpRequest['body']): Promise<HttpResponse> {

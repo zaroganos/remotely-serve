@@ -1,3 +1,5 @@
+import type { SyncErrorCode } from './errors.ts';
+
 /** Vault paths are "keys": `/`-separated, no leading slash, Unicode NFC. Keys name files, never folders. */
 
 export interface LocalEntry {
@@ -53,6 +55,16 @@ export interface Sent {
 export interface Arrival extends FileRecord {
   /** Set when the file is being moved here from another name. */
   movedFrom?: string;
+}
+
+/** A file that can't be synced for now, for a reason that trying again at every sync won't change. */
+export interface Setback {
+  key: string;
+  /** Tells the two versions it was about. With another version it may work. */
+  versions: string;
+  code: SyncErrorCode;
+  message: string;
+  at: number;
 }
 
 export interface Rename {
@@ -140,4 +152,6 @@ export interface RecordStore {
   /** Files a sync asked about that nobody has decided about yet, or whose answer hasn't been carried out. */
   undecided(): Promise<string[]>;
   setUndecided(keys: string[]): Promise<void>;
+  setbacks(): Promise<Setback[]>;
+  setSetbacks(setbacks: Setback[]): Promise<void>;
 }

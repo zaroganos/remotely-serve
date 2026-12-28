@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Storage } from '../../src/core/types.ts';
+import type { Send } from '../../src/http/types.ts';
 import { HttpClient } from '../../src/http/client.ts';
 import { MemoryFolders } from '../../src/nextcloud/listing.ts';
 import { NextcloudStorage } from '../../src/nextcloud/storage.ts';
@@ -136,6 +137,48 @@ describe('nextcloud storage', () => {
     await put('n.md', 'x');
     cloud.fault = ({ method }) => (method === 'PROPFIND' ? 'cut-off' : undefined);
     await expect(storage.list()).rejects.toMatchObject({ code: 'offline' });
+  });
+
+  test('a body that is shorter than the file is not taken for the file', async () => {
+    await put('n.md', 'a long note');
+    let short = 1;
+    const through = (send: Send): NextcloudStorage =>
+      new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, folders: new MemoryFolders(), http: new HttpClient({ send, sleep: async () => {} }) });
+    const cutting = through(async (request) => {
+      const reply = await nodeSend(request);
+      return request.method === 'GET' && short-- > 0 ? { ...reply, bytes: reply.bytes.slice(0, 4) } : reply;
+    });
+    expect((await cutting.read('n.md')).bytes).toEqual(bytes('a long note'));
+    short = 100;
+    await expect(cutting.read('n.md')).rejects.toMatchObject({ code: 'server', key: 'n.md', message: expect.stringMatching(/incomplete/) });
+  });
+
+  test('big files go one at a time, and small ones are not held up by them', async () => {
+    const big = new Uint8Array(1_500_000);
+    for (const key of ['1.bin', '2.bin', '3.bin']) await other.write(key, big, { mtime: 1.8e12, ifMatch: null });
+    for (const key of ['1.md', '2.md']) await put(key, 'x');
+    let [now, most] = [0, 0];
+    const order: string[] = [];
+    const watching = new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, folders: new MemoryFolders(), http: new HttpClient({ send: async (request) => {
+      const isBig = request.url.endsWith('.bin') && request.method !== 'PROPFIND';
+      if (isBig) most = Math.max(most, ++now);
+      const reply = await nodeSend(request);
+      if (isBig) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        now--;
+      }
+      if (request.method === 'GET') order.push(request.url.slice(-5));
+      return reply;
+    } }) });
+    await watching.list();
+    await Promise.all(['1.bin', '2.bin', '3.bin', '1.md', '2.md'].map((key) => watching.read(key)));
+    await Promise.all(['4.bin', '5.bin'].map((key) => watching.write(key, big, { mtime: 1.8e12, ifMatch: null })));
+    expect(most).toBe(1);
+    expect(order.slice(0, 2).sort()).toEqual(['/1.md', '/2.md']);
+  });
+
+  test('a name that cannot be written as an address is one file\'s problem', async () => {
+    await expect(put('broken \ud83d.md', 'x')).rejects.toMatchObject({ code: 'refused' });
   });
 
   test('a wrong password is a sign-in error, asked once', async () => {

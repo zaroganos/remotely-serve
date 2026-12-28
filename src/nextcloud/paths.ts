@@ -27,7 +27,11 @@ export class Paths {
     if (key.split('/').some((part) => part === '' || part === '.' || part === '..')) {
       throw new SyncError('refused', `${key} is not a possible name on the server`, key);
     }
-    return `${this.#root}/${encodePath(normalizeKey(key))}`;
+    try {
+      return `${this.#root}/${encodePath(normalizeKey(key))}`;
+    } catch {
+      throw new SyncError('refused', `${key} contains a broken character`, key); // such as half an emoji
+    }
   }
 
   /** The addresses of all folders a file is in, from the top. The vault folder and those above it are included. */

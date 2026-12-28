@@ -2,6 +2,7 @@ export interface HttpRequest {
   method: string;
   url: string;
   headers: Record<string, string>;
+  /** May be a view into a much larger buffer. */
   body?: Uint8Array | string;
 }
 

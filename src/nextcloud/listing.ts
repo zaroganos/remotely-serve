@@ -78,12 +78,14 @@ export class FolderListing {
   }
 
   async list(): Promise<Listing | null> {
-    const { memory, now } = this.#options;
+    const { memory, now, takesPart } = this.#options;
     let top = this.#top === undefined ? await this.#askTop() : this.#top;
     this.#top = undefined;
     const remembered: Folders = new Map((await memory.all()).map((f) => [f.key, f]));
     const fullAt = await memory.fullAt();
-    let full = fullAt === null || Math.abs(now() - fullAt) > FULL_EVERY;
+    // A folder that used to be skipped isn't remembered, and the ETag of the one it is in doesn't tell.
+    const missing = [...remembered.values()].some((f) => f.folders.some((sub) => takesPart(sub) && !remembered.has(sub)));
+    let full = fullAt === null || missing || Math.abs(now() - fullAt) > FULL_EVERY;
     const startedFull = full;
 
     let known = remembered;
@@ -121,11 +123,12 @@ export class FolderListing {
       items = await this.#options.ask('', 'infinity');
     } catch (error) {
       // Too much for this server at once.
-      if (error instanceof SyncError && ['server', 'busy', 'refused'].includes(error.code)) return this.#open('', new Map());
+      if (error instanceof SyncError && ['server', 'busy', 'refused', 'too-slow'].includes(error.code)) return this.#open('', new Map());
       throw error;
     }
     if (!items) return null;
     const folders = this.#sort(items);
+    if (!folders.has('')) throw new SyncError('server', 'The server listed another folder than the one asked for');
     // A server may be set to answer with one level only, without saying so. Then folders look empty that aren't.
     const doubtful = [...folders.values()].filter((f) => f.key && !f.files.length && !f.folders.length && this.#options.takesPart(f.key));
     const opened = await Promise.all(doubtful.map((f) => (sameEmpty(known.get(f.key), f) ? new Map([[f.key, f]]) : this.#open(f.key, new Map()))));
@@ -141,7 +144,7 @@ export class FolderListing {
     const items = await this.#options.ask(key, '1');
     if (!items) return null;
     const folder = this.#sort(items).get(key);
-    if (!folder) return null;
+    if (!folder) throw new SyncError('server', 'The server listed another folder than the one asked for');
     const result: Folders = new Map([[key, folder]]);
     const etags = new Map(items.map((item) => [this.#options.keyOf(item.href), item.etag]));
     const inside = await Promise.all(

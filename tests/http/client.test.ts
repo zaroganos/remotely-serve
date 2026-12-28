@@ -54,7 +54,7 @@ describe('errors that trying again will not fix', () => {
   });
   test('maintenance', async () => {
     const error = await failure(client(scripted(reply(503, { 'x-nextcloud-maintenance-mode': '1' }))).request(GET, EXPECT));
-    expect(error).toMatchObject({ code: 'server', message: expect.stringMatching(/maintenance/) });
+    expect(error).toMatchObject({ code: 'maintenance', message: expect.stringMatching(/maintenance/) });
     expect(sent).toHaveLength(1);
   });
 });
@@ -98,10 +98,34 @@ describe('trying again', () => {
     const http = new HttpClient({ send: hangs, timer, sleep: async () => {} });
     const body = new Uint8Array(1_000_000);
     expect(await failure(http.request({ ...GET, method: 'PUT', body }, EXPECT))).toMatchObject({ code: 'offline' });
-    expect(timeouts).toEqual(Array(5).fill(40_000));
-    timeouts.length = 0;
-    await failure(http.request(GET, { ...EXPECT, patience: 120_000 }));
-    expect(timeouts).toEqual(Array(5).fill(120_000));
+    expect(timeouts).toEqual(Array(5).fill(50_000));
+  });
+});
+
+describe('big transfers over a slow line', () => {
+  const hanging = (): { http: HttpClient; timeouts: number[] } => {
+    const timeouts: number[] = [];
+    const timer = (ms: number, ring: () => void): (() => void) => (timeouts.push(ms), queueMicrotask(ring), () => {});
+    return { http: new HttpClient({ send: (request) => (sent.push(request), new Promise(() => {})), timer, sleep: async () => {} }), timeouts };
+  };
+  test('get time for their size, whichever way they go', async () => {
+    const { http, timeouts } = hanging();
+    await failure(http.request({ ...GET, method: 'PUT', body: new Uint8Array(10_000_000) }, EXPECT));
+    await failure(http.request(GET, { ...EXPECT, size: 26_000_000 }));
+    expect(timeouts).toEqual([230_000, 550_000]);
+  });
+  test('are not tried again at once, and say what is wrong', async () => {
+    const { http } = hanging();
+    expect(await failure(http.request(GET, { ...EXPECT, size: 26_000_000 }))).toMatchObject({ code: 'too-slow', key: 'n.md', message: expect.stringMatching(/too long/) });
+    expect(await failure(http.request(GET, { ...EXPECT, patience: 120_000 }))).toMatchObject({ code: 'too-slow' });
+    expect(sent).toHaveLength(2);
+  });
+  test('make the client do less at once', async () => {
+    const { http } = hanging();
+    await failure(http.request(GET, { ...EXPECT, size: 26_000_000 }));
+    const requests = Array.from({ length: 4 }, () => failure(http.request(GET, { ...EXPECT, size: 26_000_000 })));
+    expect(sent).toHaveLength(3);
+    await Promise.all(requests);
   });
 });
 
