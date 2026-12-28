@@ -39,7 +39,7 @@ export class PretendNextcloud {
   readonly folder: string;
   readonly uploads = new Map<string, Map<string, Uint8Array>>();
   readonly accepts = { depthInfinity: true };
-  fault: ((request: { method: string; path: string; n: number }) => Fault | Promise<Fault>) | undefined;
+  fault: ((request: { method: string; path: string; depth: string | undefined; n: number }) => Fault | Promise<Fault>) | undefined;
   /** Every request, as `METHOD path`. */
   readonly log: string[] = [];
   readonly #folders = new Set<string>();
@@ -82,7 +82,7 @@ export class PretendNextcloud {
     };
     this.log.push(`${asked.method} ${area === 'uploads' ? 'uploads/' : ''}${asked.path}`);
 
-    const fault = await this.fault?.({ method: asked.method, path: asked.path, n: ++this.#n });
+    const fault = await this.fault?.({ method: asked.method, path: asked.path, depth: asked.headers['depth'], n: ++this.#n });
     if (fault === 'no-reply') return void request.socket.destroy();
     const reply = typeof fault === 'object' ? { status: fault.status, headers: fault.headers ?? {} } : await this.#answer(asked, area);
     if (fault === 'reply-lost') return void request.socket.destroy();

@@ -3,6 +3,7 @@ import { sha256 } from '../core/hash.ts';
 import type { Listing, RemoteEntry, Storage } from '../core/types.ts';
 import type { HttpClient } from '../http/client.ts';
 import type { HttpRequest, HttpResponse } from '../http/types.ts';
+import { FolderListing, type FolderMemory } from './listing.ts';
 import { parseMultistatus, PROPFIND_BODY, type Item } from './multistatus.ts';
 import { Paths } from './paths.ts';
 
@@ -18,8 +19,11 @@ export interface NextcloudOptions {
   /** The vault's folder inside the user's files. */
   folder: string;
   http: HttpClient;
-  /** Files that don't take part are left out of listings. */
+  /** What is remembered about folders, so that only changed ones are listed. */
+  folders: FolderMemory;
+  /** Files that don't take part are left out of listings, and folders that don't are never opened. */
   takesPart?: (key: string) => boolean;
+  now?: () => number;
 }
 
 /** What a request stored, as far as this device knows without asking. */
@@ -42,35 +46,28 @@ export class NextcloudStorage implements Storage {
   readonly #http: HttpClient;
   readonly #paths: Paths;
   readonly #authorization: string;
-  readonly #takesPart: (key: string) => boolean;
+  readonly #listing: FolderListing;
   /** What this device last saw of each file. Only used if the ETag proves that it is still right. */
   #seen = new Map<string, RemoteEntry>();
   /** Folders made or found by this device. */
   readonly #folders = new Map<string, Promise<void>>();
 
-  constructor({ http, login, password, takesPart, ...place }: NextcloudOptions) {
+  constructor({ http, login, password, folders, takesPart = () => true, now = Date.now, ...place }: NextcloudOptions) {
     this.#http = http;
     this.#paths = new Paths(place);
     const signIn = new TextEncoder().encode(`${login ?? place.user}:${password}`);
     this.#authorization = `Basic ${btoa(Array.from(signIn, (b) => String.fromCharCode(b)).join(''))}`;
-    this.#takesPart = takesPart ?? (() => true);
+    this.#listing = new FolderListing({ ask: (key, depth) => this.#propfind(key, depth), keyOf: (href) => this.#paths.key(href), memory: folders, takesPart, now });
   }
 
-  async changeToken(): Promise<string> {
-    const [folder] = (await this.#propfind('', '0')) ?? [];
-    return folder ? `${folder.restoreMark} ${folder.etag}` : 'missing';
+  changeToken(): Promise<string> {
+    return this.#listing.changeToken();
   }
 
   async list(): Promise<Listing | null> {
-    const items = await this.#propfind('', 'infinity');
-    if (!items) return null;
-    const entries: RemoteEntry[] = [];
-    for (const item of items) {
-      const key = this.#paths.key(item.href);
-      if (key && !item.folder && this.#takesPart(key)) entries.push(entryOf(key, item));
-    }
-    this.#seen = new Map(entries.map((e) => [e.key, e]));
-    return { entries, restoreMark: items[0]?.restoreMark ?? '' };
+    const listing = await this.#listing.list();
+    if (listing) this.#seen = new Map(listing.entries.map((e) => [e.key, e]));
+    return listing;
   }
 
   async read(key: string): Promise<{ bytes: Uint8Array; entry: RemoteEntry }> {
@@ -104,6 +101,7 @@ export class NextcloudStorage implements Storage {
   }
 
   #request(method: string, url: string, headers: Record<string, string>, expect: Parameters<HttpClient['request']>[1], body?: HttpRequest['body']): Promise<HttpResponse> {
+    if (method !== 'GET' && method !== 'PROPFIND') this.#listing.changed();
     const all = { authorization: this.#authorization, ...headers };
     return this.#http.request({ method, url, headers: all, ...(body === undefined ? {} : { body }) }, expect);
   }

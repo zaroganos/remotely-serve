@@ -1,5 +1,6 @@
 import { afterAll } from 'vitest';
 import { HttpClient } from '../../src/http/client.ts';
+import { MemoryFolders } from '../../src/nextcloud/listing.ts';
 import { NextcloudStorage, type NextcloudOptions } from '../../src/nextcloud/storage.ts';
 import '../storage/dom.ts';
 import { nodeSend } from '../storage/node-send.ts';
@@ -19,7 +20,7 @@ export function newFolder(): string {
   return `${run}/${++places}`;
 }
 export function connect({ url, user, password }: TestServer, folder: string, options: Partial<NextcloudOptions> = {}): NextcloudStorage {
-  return new NextcloudStorage({ url, user, password, folder, http, ...options });
+  return new NextcloudStorage({ url, user, password, folder, http, folders: new MemoryFolders(), ...options });
 }
 
 /** Removes this run's folder, and empties the test account's trash. */

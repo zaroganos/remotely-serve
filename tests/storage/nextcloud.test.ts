@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { Storage } from '../../src/core/types.ts';
 import { HttpClient } from '../../src/http/client.ts';
+import { MemoryFolders } from '../../src/nextcloud/listing.ts';
 import { NextcloudStorage } from '../../src/nextcloud/storage.ts';
 import { FakeDevice } from '../sim/fake-device.ts';
 import { describeStorage } from './contract.ts';
@@ -9,7 +10,7 @@ import { nodeSend } from './node-send.ts';
 import { PretendNextcloud } from './pretend-nextcloud.ts';
 
 const connect = (cloud: PretendNextcloud): NextcloudStorage =>
-  new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, http: new HttpClient({ send: nodeSend, sleep: async () => {} }) });
+  new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, folders: new MemoryFolders(), http: new HttpClient({ send: nodeSend, sleep: async () => {} }) });
 
 describeStorage('nextcloud storage on a pretend server', async () => {
   const cloud = await PretendNextcloud.start();
@@ -75,6 +76,7 @@ describe('nextcloud storage', () => {
       user: cloud.user,
       password: cloud.password,
       folder: cloud.folder,
+      folders: new MemoryFolders(),
       http: new HttpClient({
         sleep: async () => {},
         send: async (request) => {
@@ -126,7 +128,7 @@ describe('nextcloud storage', () => {
   test('files that do not take part are not listed', async () => {
     await put('n.md', 'x');
     await put('_skip/n.md', 'x');
-    const picky = new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, http: new HttpClient({ send: nodeSend }), takesPart: (key) => !key.startsWith('_') });
+    const picky = new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, folders: new MemoryFolders(), http: new HttpClient({ send: nodeSend }), takesPart: (key) => !key.startsWith('_') });
     expect((await picky.list())?.entries.map((e) => e.key)).toEqual(['n.md']);
   });
 
@@ -137,7 +139,7 @@ describe('nextcloud storage', () => {
   });
 
   test('a wrong password is a sign-in error, asked once', async () => {
-    const wrong = new NextcloudStorage({ url: cloud.url, user: cloud.user, password: 'wrong', folder: cloud.folder, http: new HttpClient({ send: nodeSend }) });
+    const wrong = new NextcloudStorage({ url: cloud.url, user: cloud.user, password: 'wrong', folder: cloud.folder, folders: new MemoryFolders(), http: new HttpClient({ send: nodeSend }) });
     await expect(wrong.changeToken()).rejects.toMatchObject({ code: 'sign-in' });
     await expect(wrong.list()).rejects.toMatchObject({ code: 'sign-in' });
     expect(cloud.log).toHaveLength(1);

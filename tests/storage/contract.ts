@@ -183,6 +183,22 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       await differs();
     });
 
+    check('listings follow the changes of another device, at any depth', async ({ expect, storage, other, put }) => {
+      const same = async (): Promise<void> => {
+        const [mine, theirs] = [await storage.list(), await other.list()];
+        const sorted = (l: typeof mine): RemoteEntry[] => (l?.entries ?? []).sort((x, y) => (x.key < y.key ? -1 : 1));
+        expect(sorted(mine)).toEqual(sorted(theirs));
+      };
+      const files = await Promise.all(['a/b/c/1.md', 'a/b/2.md', 'd/3.md'].map((key) => put(key, key)));
+      await same();
+      await put('a/b/c/1.md', 'edited', files[0]?.etag, other);
+      await same();
+      await other.move('a/b/2.md', 'd/e/2.md', { ifMatch: files[1]?.etag ?? '' });
+      await same();
+      await other.delete('d/3.md', { ifMatch: files[2]?.etag ?? '' });
+      await same();
+    });
+
     check('unusual names come back exactly', async ({ expect, put, keys, content }) => {
       await Promise.all(ODD_NAMES.map((n) => put(`odd & 100%/${n}`, n)));
       expect(await keys()).toEqual(ODD_NAMES.map((n) => `odd & 100%/${n}`).sort());

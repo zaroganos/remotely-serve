@@ -1,5 +1,6 @@
 import { openDB, type DBSchema } from 'idb';
 import type { Arrival, FileRecord, RecordStore, Rename, Sent } from '../core/types.ts';
+import type { Folder, FolderMemory } from '../nextcloud/listing.ts';
 
 interface Schema extends DBSchema {
   records: { key: string; value: FileRecord };
@@ -77,6 +78,32 @@ export async function openIdbRecords(vaultId: string): Promise<RecordStore> {
     undecided: async () => ((await db.get('state', 'undecided')) as string[] | undefined) ?? [],
     async setUndecided(keys) {
       await db.put('state', keys, 'undecided');
+    },
+  };
+}
+
+interface FolderSchema extends DBSchema {
+  folders: { key: string; value: Folder };
+  state: { key: 'fullAt'; value: number };
+}
+
+/** The server's folders, in a database of their own: they can be thrown away at any time. */
+export async function openIdbFolders(vaultId: string): Promise<FolderMemory> {
+  const db = await openDB<FolderSchema>(`remotely-serve-folders:${vaultId}`, 1, {
+    upgrade(database) {
+      database.createObjectStore('folders', { keyPath: 'key' });
+      database.createObjectStore('state');
+    },
+  });
+  return {
+    all: () => db.getAll('folders'),
+    async update(put, remove) {
+      const tx = db.transaction('folders', 'readwrite');
+      await Promise.all([...remove.map((key) => tx.store.delete(key)), ...put.map((folder) => tx.store.put(folder)), tx.done]);
+    },
+    fullAt: async () => (await db.get('state', 'fullAt')) ?? null,
+    async setFullAt(ms) {
+      await db.put('state', ms, 'fullAt');
     },
   };
 }
