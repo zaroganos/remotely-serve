@@ -1,6 +1,6 @@
 # Remotely Serve v1: design
 
-Status: approved 2026-12-26. Step 1 of the order of work is built. The behaviour below includes what building it taught.
+Status: approved 2026-12-26. Steps 1 and 2 of the order of work are built. The behaviour below includes what building it taught.
 
 ## Intent
 
@@ -212,6 +212,20 @@ Planner and Merge being pure is what makes goal 1 testable.
 - One edited note: at most 5 requests, on the server within 10 seconds of the last keystroke.
 - iPhone, a few changes waiting: up to date within 5 seconds of opening Obsidian.
 - Added startup time: under 100 ms on this PC.
+
+Measured in step 2 with 7,300 files on a real Nextcloud 35 behind a proxy, with a virus scanner, over a home network, four requests at once:
+
+| | Requests | Seconds |
+|---|---|---|
+| Nothing changed | 1 | 0.2 |
+| One edited note | 2, and 6 for the check a minute later | 1.0 and 0.9 |
+| 50 edited notes | 51 | 7.8 |
+| Listing everything, in one request | 3 | 7 |
+| Listing everything, folder by folder | 854 | 47 |
+| Downloading, per 100 notes | 100 | 5.5 |
+| Uploading, per 100 new notes | 130 | 17 |
+
+So a new device needs about 7 minutes for 7,300 files. If that is too slow in practice, Nextcloud can send a folder as one archive.
 
 ## Order of work
 
