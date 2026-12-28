@@ -48,6 +48,7 @@ Read from its code. The contract tests confirm each line on the real server.
 | `OC-FileId` is the property `oc:id` (padded number plus server id), not `oc:fileid` | Ask for `oc:id` in listings |
 | `OC-Checksum` is stored as sent, and cleared when another client writes without one | It proves that the server's version is the one we sent |
 | Assembling a big upload is a `MOVE` from the uploads folder; `If-Match` would apply to the wrong file | Use `If: <destination> (["etag"])`, or `Overwrite: F` for a new file |
+| Pieces are refused with 404 if the target's folder doesn't exist | Make the folders when the first piece is refused |
 | **ETags are made from a file's time, place on disk and size, not from its content** | A new version always gets a later time than the one it replaces. Otherwise ticking a box could go unnoticed by every other device |
 | `Depth: infinity` is allowed; folders have ETags that change with anything inside. A server with it switched off silently answers as for `Depth: 1` | One request for a full listing, few for a changed one. A folder that came back without content is opened by itself |
 | `GET` replies cap `Last-Modified` at the current time | File times come from listings |

@@ -3,6 +3,7 @@ import { sha256 } from '../core/hash.ts';
 import type { Listing, RemoteEntry, Storage } from '../core/types.ts';
 import type { HttpClient } from '../http/client.ts';
 import type { HttpRequest, HttpResponse } from '../http/types.ts';
+import { PIECE_SIZE, uploadInPieces } from './big-upload.ts';
 import { FolderListing, type FolderMemory } from './listing.ts';
 import { parseMultistatus, PROPFIND_BODY, type Item } from './multistatus.ts';
 import { Paths } from './paths.ts';
@@ -23,6 +24,8 @@ export interface NextcloudOptions {
   folders: FolderMemory;
   /** Files that don't take part are left out of listings, and folders that don't are never opened. */
   takesPart?: (key: string) => boolean;
+  /** Bigger files are uploaded in pieces of this size. */
+  pieceSize?: number;
   now?: () => number;
 }
 
@@ -47,14 +50,16 @@ export class NextcloudStorage implements Storage {
   readonly #paths: Paths;
   readonly #authorization: string;
   readonly #listing: FolderListing;
+  readonly #pieceSize: number;
   /** What this device last saw of each file. Only used if the ETag proves that it is still right. */
   #seen = new Map<string, RemoteEntry>();
   /** Folders made or found by this device. */
   readonly #folders = new Map<string, Promise<void>>();
 
-  constructor({ http, login, password, folders, takesPart = () => true, now = Date.now, ...place }: NextcloudOptions) {
+  constructor({ http, login, password, folders, takesPart = () => true, pieceSize = PIECE_SIZE, now = Date.now, ...place }: NextcloudOptions) {
     this.#http = http;
     this.#paths = new Paths(place);
+    this.#pieceSize = pieceSize;
     const signIn = new TextEncoder().encode(`${login ?? place.user}:${password}`);
     this.#authorization = `Basic ${btoa(Array.from(signIn, (b) => String.fromCharCode(b)).join(''))}`;
     this.#listing = new FolderListing({ ask: (key, depth) => this.#propfind(key, depth), keyOf: (href) => this.#paths.key(href), memory: folders, takesPart, now });
@@ -82,8 +87,27 @@ export class NextcloudStorage implements Storage {
   async write(key: string, bytes: Uint8Array, { mtime, ifMatch }: { mtime: number; ifMatch: string | null }): Promise<RemoteEntry> {
     const condition = versionToReplace(key, ifMatch);
     const stored: Stored = { key, size: bytes.length, mtime: await this.#newTime(key, mtime, ifMatch), checksum: `SHA256:${await sha256(bytes)}` };
-    const headers = { ...condition, 'x-oc-mtime': String(stored.mtime / 1000), 'oc-checksum': stored.checksum };
-    const response = await this.#inFolders(key, () => this.#request('PUT', this.#paths.url(key), headers, { ok: [200, 201, 204], doing: `upload ${key}`, key }, bytes));
+    const headers = { 'x-oc-mtime': String(stored.mtime / 1000), 'oc-checksum': stored.checksum };
+    const send = (method: string, url: string, more: Record<string, string>, body?: Uint8Array): Promise<HttpResponse> =>
+      this.#request(method, url, more, { ok: [200, 201, 204], doing: `upload ${key}`, key }, body);
+
+    let response: HttpResponse;
+    if (bytes.length <= this.#pieceSize) {
+      response = await this.#inFolders(key, () => send('PUT', this.#paths.url(key), { ...condition, ...headers }, bytes));
+    } else {
+      await this.#checkFirst(key, ifMatch);
+      const id = `remotely-serve-${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+      response = await uploadInPieces({
+        bytes,
+        ifMatch,
+        headers,
+        send,
+        pieceSize: this.#pieceSize,
+        destination: this.#paths.url(key),
+        address: (name) => this.#paths.uploads(id, name),
+        inFolders: (work) => this.#inFolders(key, work),
+      });
+    }
     return this.#remember(await this.#entryAfter(stored, response));
   }
 
@@ -116,6 +140,12 @@ export class NextcloudStorage implements Storage {
       if (error instanceof SyncError && error.code === 'not-found') return null;
       throw error;
     }
+  }
+
+  /** Spares a big upload that would be refused at the end. */
+  async #checkFirst(key: string, ifMatch: string | null): Promise<void> {
+    const [item] = (await this.#propfind(key, '0')) ?? [];
+    if ((item?.etag ?? null) !== ifMatch) throw new SyncError('changed', `${key} has changed on the server`, key);
   }
 
   #remember(entry: RemoteEntry): RemoteEntry {

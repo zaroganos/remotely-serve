@@ -143,6 +143,11 @@ describe('with a file two folders down', () => {
       expect(says(await send('GET', 'vault/a/b/n.md'))).toBe('hello');
       expect(cloud.uploads.size).toBe(0);
     });
+    test('takes pieces only if the target folder exists', async () => {
+      const destination = at('vault/missing/n.md');
+      expect((await send('MKCOL', 'up2', { destination }, undefined, 'uploads')).status).toBe(201);
+      expect((await send('PUT', 'up2/00001', { destination }, 'x', 'uploads')).status).toBe(404);
+    });
     test('can make a new file, or be dropped', async () => {
       await upload('vault/new.md');
       expect((await finish('vault/new.md', { overwrite: 'F' })).status).toBe(201);

@@ -255,6 +255,7 @@ export class PretendNextcloud {
     }
     if (!pieces) return problem(404, 'File not found');
     if (asked.method === 'PUT' && /^\d{5}$/.test(name ?? '')) {
+      if (this.#needParent(target)) return problem(404, `File with name /${parentOf(target)} could not be located`);
       pieces.set(name ?? '', asked.body);
       return { status: 201 };
     }
