@@ -16,6 +16,8 @@ export interface RemoteEntry {
   fileId: string;
   size: number;
   mtime: number;
+  /** Changed only a moment ago, so another change could have the same ETag. Its ETag proves nothing later on. */
+  recent?: true;
 }
 
 /** What this device remembers about a file from its last successful sync. */
@@ -47,7 +49,7 @@ export interface Upload {
  */
 export interface Sent {
   key: string;
-  /** The newest last. Before it, the one the server is known to have, if any. */
+  /** The newest last. Any of them may still arrive. */
   uploads: Upload[];
 }
 
@@ -62,6 +64,8 @@ export interface Setback {
   key: string;
   /** Tells the two versions it was about. With another version it may work. */
   versions: string;
+  /** How often it has failed with these versions. */
+  times: number;
   code: SyncErrorCode;
   message: string;
   at: number;
@@ -141,7 +145,7 @@ export interface RecordStore {
   clear(): Promise<void>;
   /** The mark of the last listing. `null` before the first one. */
   restoreMark(): Promise<string | null>;
-  setRestoreMark(mark: string): Promise<void>;
+  setRestoreMark(mark: string | null): Promise<void>;
   /** Renames made on this device that the server doesn't know about yet, oldest first. */
   renames(): Promise<Rename[]>;
   addRename(rename: Rename): Promise<void>;

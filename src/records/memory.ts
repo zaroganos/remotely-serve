@@ -56,7 +56,7 @@ export class MemoryRecords implements RecordStore {
   async restoreMark(): Promise<string | null> {
     return this.#restoreMark;
   }
-  async setRestoreMark(mark: string): Promise<void> {
+  async setRestoreMark(mark: string | null): Promise<void> {
     this.#restoreMark = mark;
   }
   async clear(): Promise<void> {

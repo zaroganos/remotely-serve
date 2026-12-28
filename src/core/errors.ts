@@ -7,15 +7,16 @@ export type SyncErrorCode =
   /** The account is full, or the file is too big for the server. */
   | 'no-space'
   | 'busy'
-  /** The connection works, but this file took too long. */
-  | 'too-slow'
-  | 'maintenance'
+  /** The connection works, but this file doesn't get through: it takes too long, or breaks off every time. */
+  | 'stuck'
+  /** The server wants to be left alone for a while: maintenance, too many requests, or trouble with everything. */
+  | 'unavailable'
   | 'offline'
   | 'server'
   | 'unknown';
 
 /** Problems with the server or the connection as a whole. Trying the next file makes no sense. */
-export const stopsEverything = (code: SyncErrorCode): boolean => code === 'sign-in' || code === 'offline' || code === 'maintenance';
+export const stopsEverything = (code: SyncErrorCode): boolean => code === 'sign-in' || code === 'offline' || code === 'unavailable';
 
 export class SyncError extends Error {
   readonly code: SyncErrorCode;

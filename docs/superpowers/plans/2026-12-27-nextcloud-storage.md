@@ -227,7 +227,7 @@ export class PretendNextcloud {
 }
 ```
 
-It follows the table "What Nextcloud 35.0.4 does", including 409 for a `PUT` into a missing folder, 405 for an `MKCOL` of an existing one, 403 for forbidden names, folder ETags that change up to the top, and the uploads folder.
+It follows the table "What Nextcloud 35.0.4 does", including 404 for a `PUT` into a missing folder, 405 for an `MKCOL` of an existing one, 403 for forbidden names, folder ETags that change up to the top, and the uploads folder.
 
 - [ ] **Step 1: Write a test per row of that table,** with raw requests through `nodeSend`. **Step 2: Run** — FAIL. **Step 3: Implement. Step 4: Run** — PASS.
 - [ ] **Step 5: Commit** `test: a pretend nextcloud`
@@ -365,6 +365,7 @@ Order inside a round: moves one by one, then everything that isn't a removal in 
 ## Left for later steps
 
 - Step 3: Nextcloud's browser login (Login Flow v2), and telling the login name from the user id; Obsidian's `requestUrl` as `Send`; removing folders that a sync emptied, here and on the server (Nextcloud can't delete a folder "only if still empty", so this needs care); the skip list, passed in as `takesPart`; and what step 1 left for it.
+- Step 3 also: the skip list must be the same for local files and the server, or files would look deleted on one side; when it changes, forget the change token (`setToken(null)`). Run the daily full listing after a sync, not before. Let a sync be stopped when the plugin is unloaded. Pass `insist` for *Sync now*.
 - Step 3 also: writing a local file must check and write in one go (Obsidian's `Vault.process` for notes). The simulator showed that a gap of an instant between the two is enough to lose typing once several files sync at once.
 - Step 4: whether iPhones answer repeated requests from a cache.
 - Later, if the numbers ask for it: downloading a whole folder as one archive on a new device, Nextcloud's bulk upload, and its push service instead of asking every minute.

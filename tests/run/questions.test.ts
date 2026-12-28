@@ -43,7 +43,7 @@ describe('"upload this vault"', () => {
     server.files.clear();
     await a.sync(server.client());
     await a.sync(server.client(failAt(3, 'write', as)), [{ to: 'server-empty', choice: 'upload-vault' }]);
-    expect((await a.sync(server.client())).questions).toEqual([]);
+    expect((await a.sync(server.client(), [], { insist: true })).questions).toEqual([]);
     for (const side of [a, server]) expect(keysOn(side)).toEqual(NOTES);
   });
   test('leaves out a note being typed in, and uploads it later', async () => {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
+import { SyncError } from '../../src/core/errors.ts';
 import { FakeDevice } from '../sim/fake-device.ts';
 import { FakeServer } from '../sim/fake-server.ts';
 
@@ -56,6 +57,29 @@ describe('after an upload whose reply was lost', () => {
     a.type('n.md', () => 'A lazy');
     await settle();
     expectEverywhere({ 'n.md': 'A lazy' });
+  });
+  test('uploads that arrive late are all recognised, not only the last', async () => {
+    a.create('n.md', 'milk');
+    await settle();
+    let late = (): Promise<unknown> => Promise.resolve();
+    const client = server.client();
+    const slow = (keep: boolean) => ({ ...client, write: async (...args: Parameters<typeof client.write>) => {
+      if (keep) late = () => server.client().write(...args);
+      throw new SyncError('offline', 'no reply');
+    }, changeToken: async () => { throw new SyncError('offline', 'no reply'); } });
+    const listing = (storage: ReturnType<typeof slow>) => {
+      let first = true;
+      return { ...storage, changeToken: () => (first ? ((first = false), client.changeToken()) : storage.changeToken()) };
+    };
+    a.type('n.md', () => 'milk\nand br');
+    await a.sync(listing(slow(true)));
+    a.type('n.md', () => 'milk\nand bread');
+    await a.sync(listing(slow(false)));
+    await late();
+    a.type('n.md', () => 'milk\nand bread rolls');
+    expect((await a.sync(server.client())).clashes).toEqual([]);
+    await settle();
+    expectEverywhere({ 'n.md': 'milk\nand bread rolls' });
   });
   test('an edited canvas makes no conflict copy', async () => {
     a.create('c.canvas', 'one');

@@ -75,7 +75,7 @@ describe.each<[string, () => Promise<RecordStore>]>([
   });
 
   test('setbacks are remembered until everything is forgotten', async () => {
-    const setback = { key: 'a', versions: 'h ', code: 'refused' as const, message: 'no', at: 5 };
+    const setback = { key: 'a', versions: 'h ', times: 1, code: 'refused' as const, message: 'no', at: 5 };
     expect(await store.setbacks()).toEqual([]);
     await store.setSetbacks([setback]);
     expect(await store.setbacks()).toEqual([setback]);

@@ -123,7 +123,7 @@ export class FolderListing {
       items = await this.#options.ask('', 'infinity');
     } catch (error) {
       // Too much for this server at once.
-      if (error instanceof SyncError && ['server', 'busy', 'refused', 'too-slow'].includes(error.code)) return this.#open('', new Map());
+      if (error instanceof SyncError && ['server', 'busy', 'refused', 'stuck'].includes(error.code)) return this.#open('', new Map());
       throw error;
     }
     if (!items) return null;
@@ -131,7 +131,7 @@ export class FolderListing {
     if (!folders.has('')) throw new SyncError('server', 'The server listed another folder than the one asked for');
     // A server may be set to answer with one level only, without saying so. Then folders look empty that aren't.
     const doubtful = [...folders.values()].filter((f) => f.key && !f.files.length && !f.folders.length && this.#options.takesPart(f.key));
-    const opened = await Promise.all(doubtful.map((f) => (sameEmpty(known.get(f.key), f) ? new Map([[f.key, f]]) : this.#open(f.key, new Map()))));
+    const opened = await allEnded(doubtful.map((f) => (sameEmpty(known.get(f.key), f) ? new Map([[f.key, f]]) : this.#open(f.key, new Map()))));
     for (const inside of opened) {
       if (!inside) return null;
       for (const folder of inside.values()) folders.set(folder.key, folder);
@@ -147,7 +147,7 @@ export class FolderListing {
     if (!folder) throw new SyncError('server', 'The server listed another folder than the one asked for');
     const result: Folders = new Map([[key, folder]]);
     const etags = new Map(items.map((item) => [this.#options.keyOf(item.href), item.etag]));
-    const inside = await Promise.all(
+    const inside = await allEnded(
       folder.folders
         .filter((sub) => this.#options.takesPart(sub))
         .map((sub) => (known.get(sub)?.etag === etags.get(sub) ? branch(sub, known) : this.#open(sub, known))),
@@ -184,6 +184,15 @@ export class FolderListing {
     keep('');
     return kept;
   }
+}
+
+/** Like `Promise.all`, but an error only comes out once everything has ended, so nothing goes on behind a sync's back. */
+async function allEnded<T>(work: (T | Promise<T>)[]): Promise<Awaited<T>[]> {
+  const results = await Promise.allSettled(work);
+  return results.map((r) => {
+    if (r.status === 'rejected') throw r.reason;
+    return r.value;
+  });
 }
 
 const sameEmpty = (known: Folder | undefined, folder: Folder): boolean =>

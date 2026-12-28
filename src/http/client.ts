@@ -9,6 +9,7 @@ export interface HttpOptions {
   /** Rings after `ms`, unless cancelled. */
   timer?: (ms: number, ring: () => void) => () => void;
   random?: () => number;
+  now?: () => number;
 }
 
 export interface Expectation {
@@ -31,6 +32,9 @@ const SUCCESSES_TO_SPEED_UP = 20;
 const SLOWEST = 50_000;
 /** What took longer than this isn't tried again in the same sync. Nothing can be aborted, so tries would compete. */
 const ONE_TRY_ONLY = 60_000;
+/** After this many failed tries in a row, whatever they were for, the server is left alone for a minute. */
+const FAILURES_TO_STOP = 15;
+const REST = 60_000;
 
 interface Problem {
   code: SyncErrorCode;
@@ -46,14 +50,20 @@ export class HttpClient {
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #timer: (ms: number, ring: () => void) => () => void;
   readonly #random: () => number;
+  readonly #now: () => number;
   readonly #waiting: (() => void)[] = [];
   #limit: number;
   #underWay = 0;
   #successes = 0;
   /** Once the server has refused the password, more tries could get this address blocked. Signing in again takes a new client. */
   #signedOut = false;
+  /** The server asked for a short wait. It holds for every request. */
+  #pausedUntil = 0;
+  /** Until then, requests fail without being sent. */
+  #closed: { until: number; because: Problem } | null = null;
+  #failures = 0;
 
-  constructor({ send, atOnce = 4, sleep, timer, random }: HttpOptions) {
+  constructor({ send, atOnce = 4, sleep, timer, random, now }: HttpOptions) {
     this.#send = send;
     this.#most = atOnce;
     this.#limit = atOnce;
@@ -65,6 +75,7 @@ export class HttpClient {
         return () => clearTimeout(id);
       });
     this.#random = random ?? Math.random;
+    this.#now = now ?? Date.now;
   }
 
   /**
@@ -79,24 +90,42 @@ export class HttpClient {
     };
     for (let attempt = 0; ; attempt++) {
       const result = await this.#oneTurn(request, time);
-      const response = result === 'timeout' ? null : result;
+      const response = typeof result === 'string' ? null : result;
       if (response && ok.includes(response.status)) return response;
       if (this.#signedOut) return fail({ code: 'sign-in', says: 'the server no longer accepts this sign-in', passing: false });
-      if (result === 'timeout' && time > ONE_TRY_ONLY) return fail({ code: 'too-slow', says: 'it took too long', passing: false });
+      if (this.#closed && result === 'not sent') return fail(this.#closed.because);
+      if (result === 'timeout' && time > ONE_TRY_ONLY) return fail({ code: 'stuck', says: 'it took too long', passing: false });
 
       const problem = problemOf(response);
-      const wait = waitAsked(response) ?? (RETRY_WAITS[attempt] ?? 0) * (0.5 + this.#random());
-      if (!problem.passing || attempt >= RETRY_WAITS.length || wait > LONGEST_WAIT) return fail(problem);
-      await this.#sleep(wait);
+      if (problem.code === 'unavailable') this.#close(REST, problem);
+      const asked = waitAsked(response, this.#now());
+      if (asked !== null && asked > LONGEST_WAIT) {
+        const says = `the server asks to wait ${Math.ceil(asked / 60_000)} minutes`;
+        this.#close(asked, { code: 'unavailable', says, passing: false });
+        return fail({ code: 'unavailable', says, passing: false });
+      }
+      if (!problem.passing) return fail(problem);
+      // 423 is about one file only.
+      if (response?.status !== 423 && ++this.#failures >= FAILURES_TO_STOP) this.#close(REST, response ? { ...problem, code: 'unavailable' } : problem);
+      if (attempt >= RETRY_WAITS.length) return fail(problem);
+      if (asked !== null) this.#pausedUntil = Math.max(this.#pausedUntil, this.#now() + asked);
+      else await this.#sleep((RETRY_WAITS[attempt] ?? 0) * (0.5 + this.#random()));
     }
   }
 
+  #close(ms: number, because: Problem): void {
+    this.#closed = { until: this.#now() + ms, because };
+  }
+
   /** Waits for a place and sends the request once. `null` means that it failed without a reply. */
-  async #oneTurn(request: HttpRequest, time: number): Promise<HttpResponse | 'timeout' | null> {
+  async #oneTurn(request: HttpRequest, time: number): Promise<HttpResponse | 'timeout' | 'not sent' | null> {
     if (this.#underWay >= this.#limit) await new Promise<void>((resolve) => this.#waiting.push(resolve));
     else this.#underWay++;
     try {
-      if (this.#signedOut) return null;
+      const pause = this.#pausedUntil - this.#now();
+      if (pause > 0) await this.#sleep(pause);
+      if (this.#closed && this.#now() >= this.#closed.until) this.#closed = null;
+      if (this.#signedOut || this.#closed) return 'not sent';
       const response = await this.#sendInTime(request, time);
       this.#learnFrom(response);
       return response;
@@ -120,6 +149,7 @@ export class HttpClient {
 
   #learnFrom(response: HttpResponse | 'timeout' | null): void {
     if (response === null) return;
+    if (response !== 'timeout' && response.status < 500 && response.status !== 429) this.#failures = 0;
     const status = response === 'timeout' ? 503 : response.status;
     if (status === 401) this.#signedOut = true;
     if (status === 429 || status === 503) {
@@ -136,11 +166,12 @@ function problemOf(response: HttpResponse | null): Problem {
   if (!response) return { code: 'offline', says: 'no reply from the server', passing: true };
   const { status, headers } = response;
   const problem = (code: SyncErrorCode, says: string, passing = false): Problem => ({ code, says: messageIn(response) ?? says, passing });
-  if (headers['x-nextcloud-maintenance-mode'] === '1') return { code: 'maintenance', says: 'the server is in maintenance mode', passing: false };
+  if (headers['x-nextcloud-maintenance-mode'] === '1') return { code: 'unavailable', says: 'the server is in maintenance mode', passing: false };
   switch (status) {
     case 403:
     case 415:
-      return problem('refused', 'the server does not allow it');
+      // Without Nextcloud's own words it may be the page of a network that blocks things, and pass.
+      return problem(messageIn(response) === null ? 'server' : 'refused', `the server does not allow it (${status})`);
     case 404:
     case 409:
       return problem('not-found', 'it is not on the server');
@@ -171,9 +202,9 @@ function messageIn({ bytes }: HttpResponse): string | null {
   return message.replace(/&(quot|apos|lt|gt|#0?39);/g, (_, name: string) => named[name] ?? '').replaceAll('&amp;', '&');
 }
 
-function waitAsked(response: HttpResponse | null): number | null {
+function waitAsked(response: HttpResponse | null, now: number): number | null {
   const asked = response?.headers['retry-after'];
   if (!asked) return null;
-  const ms = /^\d+$/.test(asked) ? Number(asked) * 1000 : Date.parse(asked) - Date.now();
+  const ms = /^\d+$/.test(asked) ? Number(asked) * 1000 : Date.parse(asked) - now;
   return Number.isNaN(ms) ? null : Math.max(0, ms);
 }

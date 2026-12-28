@@ -218,6 +218,14 @@ describe('while others are changing things', () => {
     expect(await folders.all()).toEqual(before);
     expect(await keys()).toEqual(onServer());
   });
+  test('when one folder fails, the listing ends only when all its requests have', async () => {
+    for (let i = 0; i < 12; i++) await put(`many/${i}/n.md`);
+    cloud.fault = ({ path }) => (path === 'vault/many/0' ? { status: 403 } : undefined);
+    await expect(storage.list()).rejects.toMatchObject({ code: 'server' });
+    const asked = cloud.log.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(cloud.log).toHaveLength(asked);
+  });
   test('if one folder cannot be read, there is no listing, and nothing is remembered', async () => {
     const before = await folders.all();
     await put('a/b/2.md', 'edit');

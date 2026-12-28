@@ -41,6 +41,8 @@ interface Stored {
 const EARLIEST_TIME = 86_401_000;
 const READS = 3;
 const BIG = 1_000_000;
+/** File times are whole seconds, and so is the server's clock in its replies. */
+const MOMENT = 2000;
 /** Listing a big vault in one request takes the server many seconds. */
 const LISTING_TIME = 120_000;
 
@@ -84,8 +86,13 @@ export class NextcloudStorage implements Storage {
     for (let i = 0; i < READS; i++) {
       const size = this.#seen.get(key)?.size ?? 0;
       const { bytes, headers } = await this.#inTurn(size, () => this.#request('GET', this.#paths.url(key), {}, { ok: [200], doing: `download ${key}`, key, size }));
-      const entry = await this.#versionOf(key, etagOf(headers));
-      if (entry?.size === bytes.length) return { bytes, entry };
+      const etag = etagOf(headers);
+      if (!etag) throw new SyncError('server', `Could not download ${key}: the server did not say which version it is`, key);
+      const entry = await this.#versionOf(key, etag);
+      if (entry?.size === bytes.length) {
+        const recent = Math.abs(Date.parse(headers['date'] ?? '') - entry.mtime) <= MOMENT;
+        return { bytes, entry: recent ? { ...entry, recent } : entry };
+      }
       incomplete = entry !== null;
     }
     // A proxy may end a reply early. Taken for the file, it would replace the whole one here, and then everywhere.
@@ -102,7 +109,7 @@ export class NextcloudStorage implements Storage {
     const stored: Stored = { key, size: bytes.length, mtime: await this.#newTime(key, mtime, ifMatch), checksum: `SHA256:${await sha256(bytes)}` };
     const headers = { 'x-oc-mtime': String(stored.mtime / 1000), 'oc-checksum': stored.checksum };
     const send = (method: string, url: string, more: Record<string, string>, body?: Uint8Array): Promise<HttpResponse> =>
-      this.#request(method, url, more, { ok: [200, 201, 204], doing: `upload ${key}`, key }, body);
+      this.#request(method, url, more, { ok: method === 'MKCOL' ? [201, 405] : [201, 204], doing: `upload ${key}`, key }, body);
 
     let response: HttpResponse;
     if (bytes.length <= this.#pieceSize) {
@@ -129,12 +136,14 @@ export class NextcloudStorage implements Storage {
     const response = await this.#inFolders(to, () => this.#request('MOVE', this.#paths.url(from), headers, { ok: [201, 204], doing: `move ${from} to ${to}`, key: to }));
     const before = this.#seen.get(from);
     this.#seen.delete(from);
+    const fileId = response.headers['oc-fileid'] ?? (await this.#propfind(to, '0'))?.[0]?.id;
+    if (!fileId || (before && before.fileId !== fileId)) throw notFromNextcloud(`move ${from} to ${to}`, to);
     // A move keeps the ETag, and the reply doesn't mention it. Asking could return the ETag of someone's later edit.
-    return this.#remember({ key: to, etag: ifMatch, fileId: response.headers['oc-fileid'] ?? before?.fileId ?? '', size: before?.size ?? 0, mtime: before?.mtime ?? 0 });
+    return this.#remember({ key: to, etag: ifMatch, fileId, size: before?.size ?? 0, mtime: before?.mtime ?? 0 });
   }
 
   async delete(key: string, { ifMatch }: { ifMatch: string }): Promise<void> {
-    await this.#request('DELETE', this.#paths.url(key), versionToReplace(key, ifMatch), { ok: [200, 204], doing: `delete ${key}`, key });
+    await this.#request('DELETE', this.#paths.url(key), versionToReplace(key, ifMatch), { ok: [204], doing: `delete ${key}`, key });
   }
 
   /** Big files go one at a time: together they would share the line and time out, and fill a phone's memory. */
@@ -206,7 +215,10 @@ export class NextcloudStorage implements Storage {
     const entry = { key, size, mtime, etag: etagOf(headers), fileId: headers['oc-fileid'] ?? '' };
     if (entry.etag && entry.fileId) return entry;
     const [item] = (await this.#propfind(key, '0')) ?? [];
-    return item?.checksum === checksum ? { ...entry, etag: item.etag, fileId: item.id } : { ...entry, etag: '' };
+    if (item?.checksum === checksum) return { ...entry, etag: item.etag, fileId: item.id };
+    // With an id, the reply was Nextcloud's, and someone has changed the file since.
+    if (!entry.fileId) throw notFromNextcloud(`upload ${key}`, key);
+    return { ...entry, etag: '' };
   }
 
   /** Does something that needs the folders above `key`. They are made only if the server misses them. */
@@ -233,6 +245,9 @@ export class NextcloudStorage implements Storage {
     return made;
   }
 }
+
+/** Something in between answered, such as a network that wants people to sign in first. */
+const notFromNextcloud = (doing: string, key: string): SyncError => new SyncError('server', `Could not ${doing}: the answer did not come from Nextcloud`, key);
 
 const entryOf = (key: string, { etag, id, size, mtime }: Item): RemoteEntry => ({ key, etag, fileId: id, size, mtime });
 

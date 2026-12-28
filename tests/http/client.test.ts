@@ -48,13 +48,19 @@ test('an expected status comes back as it is', async () => {
 });
 
 describe('errors that trying again will not fix', () => {
-  test.each([[401, 'sign-in'], [403, 'refused'], [415, 'refused'], [404, 'not-found'], [409, 'not-found'], [412, 'changed'], [413, 'no-space'], [507, 'no-space'], [418, 'server']])('%i is "%s"', async (status, code) => {
+  test.each([[403, 'refused'], [415, 'refused']])('%i is "%s", if Nextcloud itself says so', async (status, code) => {
+    const words = '<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:message>No</s:message></d:error>';
+    expect(await failure(client(scripted(reply(status, {}, words))).request(GET, EXPECT))).toMatchObject({ code });
+    expect(await failure(client(scripted(reply(status, {}, '<html>Blocked</html>'))).request(GET, EXPECT))).toMatchObject({ code: 'server' });
+    expect(sent).toHaveLength(2);
+  });
+  test.each([[401, 'sign-in'], [404, 'not-found'], [409, 'not-found'], [412, 'changed'], [413, 'no-space'], [507, 'no-space'], [418, 'server']])('%i is "%s"', async (status, code) => {
     expect(await failure(client(scripted(reply(status))).request(GET, EXPECT))).toMatchObject({ code, key: 'n.md' });
     expect(sent).toHaveLength(1);
   });
-  test('maintenance', async () => {
+  test('unavailable', async () => {
     const error = await failure(client(scripted(reply(503, { 'x-nextcloud-maintenance-mode': '1' }))).request(GET, EXPECT));
-    expect(error).toMatchObject({ code: 'maintenance', message: expect.stringMatching(/maintenance/) });
+    expect(error).toMatchObject({ code: 'unavailable', message: expect.stringMatching(/maintenance/) });
     expect(sent).toHaveLength(1);
   });
 });
@@ -80,16 +86,60 @@ describe('trying again', () => {
   });
   test('the server says how long to wait', async () => {
     await client(scripted(reply(429, { 'retry-after': '7' }), reply(200))).request(GET, EXPECT);
-    expect(waits).toEqual([7000]);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThan(6900);
+    expect(waits[0]).toBeLessThanOrEqual(7000);
     waits = [];
     sent = [];
     await client(scripted(reply(503, { 'retry-after': new Date(Date.now() + 9000).toUTCString() }), reply(200))).request(GET, EXPECT);
     expect(waits[0]).toBeGreaterThan(7000);
     expect(waits[0]).toBeLessThanOrEqual(9000);
   });
-  test('a long wait is not waited for', async () => {
-    expect(await failure(client(scripted(reply(429, { 'retry-after': '61' }))).request(GET, EXPECT))).toMatchObject({ code: 'busy' });
-    expect(waits).toEqual([]);
+  test('a long wait is not waited for, and nothing is sent until it is over', async () => {
+    let now = 1000;
+    const http = new HttpClient({ send: scripted(reply(429, { 'retry-after': '61' }), reply(200)), sleep: async (ms) => void waits.push(ms), now: () => now });
+    for (let i = 0; i < 20; i++) expect(await failure(http.request(GET, EXPECT))).toMatchObject({ code: 'unavailable' });
+    expect([sent.length, waits]).toEqual([1, []]);
+    now += 61_000;
+    expect((await http.request(GET, EXPECT)).status).toBe(200);
+  });
+  test('a wait is for all requests, not only for the one that was told', async () => {
+    let now = 0;
+    const times: number[] = [];
+    let told = false;
+    const http = new HttpClient({
+      now: () => now,
+      random: () => 0.5,
+      sleep: async (ms) => void (now = Math.max(now, now + ms)),
+      send: async () => {
+        times.push(now);
+        if (told) return reply(200);
+        told = true;
+        return reply(503, { 'retry-after': '5' });
+      },
+    });
+    await http.request(GET, EXPECT);
+    await Promise.all(Array.from({ length: 10 }, () => http.request(GET, EXPECT)));
+    expect(times[0]).toBe(0);
+    expect(times.slice(1).every((t) => t >= 5000)).toBe(true);
+  });
+  test('a server that does not recover is left alone', async () => {
+    let now = 0;
+    const http = new HttpClient({ send: scripted(reply(503)), now: () => now, sleep: async () => {} });
+    const codes = await Promise.all(Array.from({ length: 200 }, async () => (await failure(http.request(GET, EXPECT))).code));
+    expect(sent.length).toBeLessThan(40);
+    expect(codes.at(-1)).toBe('unavailable');
+    const before = sent.length;
+    now += 61_000;
+    await failure(http.request(GET, EXPECT));
+    expect(sent.length).toBe(before + 1);
+  });
+  test('one good answer in between, and it goes on', async () => {
+    const http = new HttpClient({ send: async (request) => (sent.push(request), reply(request.url === 'good' ? 200 : 500)), sleep: async () => {} });
+    for (let i = 0; i < 6; i++) {
+      expect(await failure(http.request(GET, EXPECT))).toMatchObject({ code: 'server' });
+      await http.request({ ...GET, url: 'good' }, EXPECT);
+    }
   });
   test('a request that hangs counts as no reply', async () => {
     const hangs: Send = (request) => (sent.push(request), new Promise(() => {}));
@@ -116,8 +166,8 @@ describe('big transfers over a slow line', () => {
   });
   test('are not tried again at once, and say what is wrong', async () => {
     const { http } = hanging();
-    expect(await failure(http.request(GET, { ...EXPECT, size: 26_000_000 }))).toMatchObject({ code: 'too-slow', key: 'n.md', message: expect.stringMatching(/too long/) });
-    expect(await failure(http.request(GET, { ...EXPECT, patience: 120_000 }))).toMatchObject({ code: 'too-slow' });
+    expect(await failure(http.request(GET, { ...EXPECT, size: 26_000_000 }))).toMatchObject({ code: 'stuck', key: 'n.md', message: expect.stringMatching(/too long/) });
+    expect(await failure(http.request(GET, { ...EXPECT, patience: 120_000 }))).toMatchObject({ code: 'stuck' });
     expect(sent).toHaveLength(2);
   });
   test('make the client do less at once', async () => {

@@ -315,6 +315,7 @@ describe('trouble', () => {
     a.remove('n.md');
     const report = await a.sync(server.client({ failBefore: (_n, what) => what === 'delete', as: 'server' }));
     expect(report.errors).toHaveLength(1);
+    a.clock += 3_600_000; // it is left alone for a few minutes
     await settle();
     expectSame({ 'm.md': 'one' });
   });
@@ -335,6 +336,7 @@ describe('trouble', () => {
     const report = await a.sync(server.client({ failBefore: (_n, what) => what === 'write' && ++writes === 1, as: 'server' }));
     expect(report.outcome).toBe('partial');
     expect([...server.contents().keys()]).toEqual(['2.md', '3.md']);
+    a.clock += 3_600_000; // it is left alone for a few minutes
     await settle();
     expectSame({ '1.md': '1.md', '2.md': '2.md', '3.md': '3.md' });
   });

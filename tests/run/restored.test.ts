@@ -57,6 +57,29 @@ test('nor does a restore that is noticed while the folder is empty get forgotten
   for (const side of [a, b, server]) expect(side.contents().get('1.md')).toBe('text of 1.md\nwritten after the backup');
 });
 
+test('a server restored to before the vault existed is dealt with once, too', async () => {
+  server.restore(new Map(), 'restored');
+  server.exists = false;
+  await a.sync(server.client());
+  await a.sync(server.client(), [{ to: 'server-empty', choice: 'upload-vault' }]);
+  a.remove('1.md');
+  a.type('2.md', () => 'text');
+  a.create('fresh.md', 'new');
+  expect(await a.sync(server.client())).toMatchObject({ outcome: 'done', questions: [], clashes: [] });
+  expect(server.contents()).toEqual(a.contents());
+  expect([...a.contents().keys()]).toEqual(['2.md', '3.md', '4.md', '5.md', 'fresh.md']);
+});
+
+test('without a mark, a restore is still noticed by the change token', async () => {
+  const backup = server.backUp();
+  const token = await server.client().changeToken();
+  a.type('1.md', () => 'newer');
+  expect((await a.sync(server.client())).outcome).toBe('done');
+  server.restore(backup, '');
+  server.token = token;
+  expect((await a.sync(server.client())).outcome).not.toBe('nothing-changed');
+});
+
 test('a new mark is dealt with once', async () => {
   server.restore(server.backUp(), 'restored');
   await settle();

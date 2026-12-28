@@ -177,6 +177,66 @@ describe('nextcloud storage', () => {
     expect(order.slice(0, 2).sort()).toEqual(['/1.md', '/2.md']);
   });
 
+  describe('an "OK" that does not come from Nextcloud', () => {
+    const page = (status: number) => ({ status, headers: { 'content-type': 'text/html', etag: '"page"' }, bytes: status === 204 ? new Uint8Array() : bytes('<html>Please sign in to this network</html>') });
+    /** Answers the nth request of a kind by itself, without telling the server. */
+    const portal = (method: string, status: number, nth = 1): NextcloudStorage => {
+      let n = 0;
+      const http = new HttpClient({ sleep: async () => {}, send: (request) => (request.method === method && ++n === nth ? Promise.resolve(page(status)) : nodeSend(request)) });
+      return new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, folders: new MemoryFolders(), http });
+    };
+    test.each([200, 201, 204])('(%i) to an upload does not count as one', async (status) => {
+      const device = new FakeDevice('Laptop');
+      await put('old.md', 'old');
+      await device.sync(storage);
+      device.create('new.md', 'typed here');
+      const { errors } = await device.sync(portal('PUT', status));
+      expect(errors).toMatchObject([{ code: 'server', key: 'new.md' }]);
+      const old = (await other.list())?.entries[0];
+      await put('old.md', 'changed', old?.etag, other);
+      await device.sync(storage, [], { insist: true });
+      expect(device.contents()).toEqual(new Map([['new.md', 'typed here'], ['old.md', 'changed']]));
+      expect(cloud.files.contents()).toEqual(device.contents());
+    });
+    test.each([200, 201, 204])('(%i) to a replacement does not count as one', async (status) => {
+      const { etag } = await put('n.md', 'one');
+      const through = portal('PUT', status);
+      await through.list();
+      await expect(put('n.md', 'two', etag, through)).rejects.toMatchObject({ code: 'server' });
+    });
+    test.each([200, 201, 204])('(%i) to a move or a delete does not count as one', async (status) => {
+      const { etag } = await put('n.md', 'one');
+      await expect(portal('MOVE', status).move('n.md', 'm.md', { ifMatch: etag })).rejects.toMatchObject({ code: 'server' });
+      if (status !== 204) await expect(portal('DELETE', status).delete('n.md', { ifMatch: etag })).rejects.toMatchObject({ code: 'server' });
+    });
+  });
+
+  test('without any ETag a file cannot be synced, and is not fetched over and over', async () => {
+    await put('n.md', 'one');
+    const without = new NextcloudStorage({ url: cloud.url, user: cloud.user, password: cloud.password, folder: cloud.folder, folders: new MemoryFolders(), http: new HttpClient({ send: async (request) => {
+      const { status, headers: { etag: _, 'oc-etag': __, ...headers }, bytes: body } = await nodeSend(request);
+      return { status, headers, bytes: body };
+    } }) });
+    cloud.log.length = 0;
+    await expect(without.read('n.md')).rejects.toMatchObject({ code: 'server' });
+    expect(cloud.log.filter((l) => l.startsWith('GET'))).toHaveLength(1);
+  });
+
+  test('two saves by another client in the same second are both noticed', async () => {
+    const editor = (text: string): Promise<unknown> => {
+      const old = cloud.files.files.get('n.md')?.entry.etag ?? null;
+      return cloud.files.client().write('n.md', bytes(text), { mtime: Math.floor(Date.now() / 1000) * 1000, ifMatch: old });
+    };
+    const device = new FakeDevice('Laptop');
+    while (Date.now() % 1000 > 500) await new Promise((resolve) => setTimeout(resolve, 20));
+    await editor('call Ann');
+    await device.sync(storage);
+    expect(device.text('n.md')).toBe('call Ann');
+    await editor('call Bob');
+    await device.sync(storage);
+    expect(device.text('n.md')).toBe('call Bob');
+  });
+
   test('a name that cannot be written as an address is one file\'s problem', async () => {
     await expect(put('broken \ud83d.md', 'x')).rejects.toMatchObject({ code: 'refused' });
   });

@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { SyncError } from '../../src/core/errors.ts';
 import { PROPFIND_BODY, parseMultistatus } from '../../src/nextcloud/multistatus.ts';
 import '../storage/dom.ts';
 
@@ -22,10 +23,17 @@ test('other prefixes for the same namespaces', () => {
   expect(parseMultistatus(renamed)).toEqual(parseMultistatus(all(file('n.md'))));
 });
 test('a reply cut off anywhere is refused', () => {
-  const whole = all(folder + file('a.md') + file('b.md')).trimEnd();
+  const whole = all(folder + file('a.md')).trimEnd();
+  const accepted: number[] = [];
   for (let length = 0; length < whole.length; length++) {
-    expect(() => parseMultistatus(whole.slice(0, length)), `after ${length}`).toThrow(expect.objectContaining({ code: 'server' }));
+    try {
+      parseMultistatus(whole.slice(0, length));
+      accepted.push(length);
+    } catch (error) {
+      if (!(error instanceof SyncError) || error.code !== 'server') throw error;
+    }
   }
+  expect(accepted).toEqual([]);
 });
 test.each(['', 'OK', '<!DOCTYPE html><html><head><title>Login</title></head><body><p>Hello</body></html>', '{"ocs":{}}', all(file('n.md').replace('<d:getetag>&quot;5f3a&quot;</d:getetag>', ''))])('something else is refused: %j', (text) => {
   expect(() => parseMultistatus(text)).toThrow(expect.objectContaining({ code: 'server' }));

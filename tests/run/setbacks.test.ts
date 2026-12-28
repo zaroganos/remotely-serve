@@ -36,7 +36,7 @@ beforeEach(async () => {
 });
 
 describe('a file the server will not take', () => {
-  test.each([['refused', 24], ['no-space', 1], ['too-slow', 1]] as const)('(%s) is not sent again at every sync, but stays reported', async (code, hours) => {
+  test.each([['refused', 24], ['no-space', 1], ['stuck', 1 / 12], ['server', 1 / 12]] as const)('(%s) is not sent again at every sync, but stays reported', async (code, hours) => {
     fails = code;
     device.create('bad.md', 'x');
     for (let i = 0; i < 3; i++) {
@@ -46,6 +46,22 @@ describe('a file the server will not take', () => {
     device.clock += hours * HOUR + 1;
     await device.sync(storage());
     expect(tries).toHaveLength(2);
+  });
+  test('is left alone for longer each time', async () => {
+    fails = 'stuck';
+    device.create('bad.md', 'x');
+    const waited: number[] = [];
+    let since = device.clock;
+    for (let minute = 0; minute < 60 * 60; minute += 5) {
+      const before = tries.length;
+      await device.sync(storage());
+      if (tries.length > before) {
+        waited.push((device.clock - since) / HOUR);
+        since = device.clock;
+      }
+      device.clock += HOUR / 12;
+    }
+    expect(waited.map((h) => Math.round(h))).toEqual([0, 0, 1, 24, 24]);
   });
   test('is tried again when it has changed', async () => {
     device.create('bad.md', 'x');
@@ -83,7 +99,7 @@ describe('a file the server will not take', () => {
 });
 
 test('a download that is too slow is tried again when the server has another version', async () => {
-  fails = 'too-slow';
+  fails = 'stuck';
   const first = await server.client().write('bad.bin', new Uint8Array(9), { mtime: 1.8e12, ifMatch: null });
   for (let i = 0; i < 3; i++) await device.sync(storage());
   expect(tries).toHaveLength(1);
@@ -94,9 +110,24 @@ test('a download that is too slow is tried again when the server has another ver
 });
 
 test('maintenance stops a sync, instead of being asked about for every file', async () => {
-  fails = 'maintenance';
+  fails = 'unavailable';
   for (let i = 0; i < 9; i++) device.create(`bad${i}.md`, 'x');
   const report = await device.sync(storage());
-  expect(report.errors).toMatchObject([{ code: 'maintenance' }]);
+  expect(report.errors).toMatchObject([{ code: 'unavailable' }]);
   expect(tries.length).toBeLessThanOrEqual(4);
+});
+
+test('a file on which the connection breaks every time does not hold up the others, nor the removals', async () => {
+  for (const key of ['gone.md', 'other.md']) device.create(key, 'x');
+  for (let i = 0; i < 2; i++) await device.sync(server.client());
+  device.remove('gone.md');
+  device.create('bad.bin', 'too big for the proxy');
+  device.create('fine.md', 'y');
+  const client = server.client();
+  const breaking: Storage = { ...client, write: async (key, bytes, options) => {
+    if (key === 'bad.bin') throw new SyncError('offline', 'no reply', key);
+    return client.write(key, bytes, options);
+  } };
+  expect(await device.sync(breaking)).toMatchObject({ outcome: 'partial', errors: [{ code: 'stuck', key: 'bad.bin' }] });
+  expect([...server.contents().keys()]).toEqual(['fine.md', 'good.md', 'other.md']);
 });

@@ -80,6 +80,16 @@ test('a lost reply to a piece only repeats that piece', async () => {
   expect(new Uint8Array(onServer('n.pdf') ?? [])).toEqual(bytes(25));
 });
 
+test('a lost reply to the very first step does no harm', async () => {
+  cloud.fault = ({ method, path }) => {
+    if (method !== 'MKCOL' || !path.startsWith('remotely-serve-')) return undefined;
+    cloud.fault = undefined;
+    return 'reply-lost';
+  };
+  await put('n.pdf', bytes(25));
+  expect(new Uint8Array(onServer('n.pdf') ?? [])).toEqual(bytes(25));
+});
+
 test('an edit by another device right after is not taken for ours', async () => {
   cloud.fault = async ({ method, path }) => {
     if (method !== 'PROPFIND' || !path.endsWith('n.pdf') || !cloud.log.some((l) => l.endsWith('.file'))) return undefined;

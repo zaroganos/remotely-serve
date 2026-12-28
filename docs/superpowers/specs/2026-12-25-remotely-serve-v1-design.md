@@ -18,7 +18,7 @@ Remotely Save is an Obsidian plugin that keeps a vault in step across devices th
 | Fails without a usable reason; login failures after 2FA | #883, #795 |
 | Odd filenames and passwords break it | #1054, #1070, #987, #1038 |
 
-The reference vault it must handle: about 7,300 files, 1.2 GB, of which about 6,400 are notes totalling 11 MB. Over 100 filenames contain `%`, `'`, `#`, `?`, `&` or `+`. 10 files are over 10 MB, the largest 26 MB. Devices: Linux (Flatpak), macOS and iPhone. Server: a self-hosted Nextcloud 35.
+The reference vault it must handle: about 7,300 files, 1.2 GB, of which about 6,400 are notes totalling 11 MB. Over 100 filenames contain `%`, `'`, `#`, `&` or `+`. 10 files are over 10 MB, the largest 26 MB. Devices: Linux (Flatpak), macOS and iPhone. Server: a self-hosted Nextcloud 35.
 
 ## Goals
 
@@ -146,7 +146,11 @@ Shortly after startup, on returning to Obsidian, 5 seconds after an edit settles
 ### Network trouble
 
 - Temporary errors (429, 500, 502, 503, 504, dropped connections) are retried up to 4 times with growing waits, following the server's `Retry-After`.
-- Requests are limited to a few at once, and slow down by themselves after a 429.
+- Requests are limited to a few at once, and slow down by themselves after a 429. When the server asks for a wait, everything waits. When it keeps failing, it is left alone for a minute.
+- After a refused sign-in nothing more is sent, so the server doesn't block the address.
+- A transfer gets time for its size, down to 50 KB per second. Files over 1 MB go one at a time.
+- Only answers that are certainly Nextcloud's count. A network that wants people to sign in first may answer "OK" to anything.
+- A file that the server refuses, has no room for, or that never gets through is left alone for a while, longer each time, and stays reported. It is tried at once when it changes, and on *Sync now*.
 - One failing file doesn't stop the others. Finished files are recorded as they finish, so an interrupted sync carries on.
 - Files over 10 MB upload in pieces, and leftover pieces are removed on failure.
 

@@ -25,6 +25,8 @@ export class FakeServer {
   /** Some servers do. */
   movesChangeEtag = false;
   requests = 0;
+  /** To be set only to go back in time. */
+  token: string | undefined;
   #counter = 0;
 
   contents(): Map<string, string> {
@@ -44,13 +46,21 @@ export class FakeServer {
 
   client(faults: Faults = {}): Storage {
     let n = 0;
+    let gone = false;
     const request = async <T>(what: string, work: () => T): Promise<T> => {
       this.requests++;
       n++;
       const code = faults.as ?? 'offline';
-      if (faults.failBefore?.(n, what)) throw new SyncError(code, `${what} failed`);
+      // Once the connection is lost, it stays lost for this sync.
+      if (gone || faults.failBefore?.(n, what)) {
+        gone = code === 'offline';
+        throw new SyncError(code, `${what} failed`);
+      }
       const result = work();
-      if (faults.loseReplyAfter?.(n, what)) throw new SyncError(code, `the reply to ${what} was lost`);
+      if (faults.loseReplyAfter?.(n, what)) {
+        gone = code === 'offline';
+        throw new SyncError(code, `the reply to ${what} was lost`);
+      }
       return result;
     };
     const next = (prefix: string): string => `${prefix}${++this.#counter}`;
@@ -64,7 +74,7 @@ export class FakeServer {
     };
 
     return {
-      changeToken: () => request('changeToken', () => (this.exists ? `${this.restoreMark} token${this.#counter}` : 'missing')),
+      changeToken: () => request('changeToken', () => (this.exists ? (this.token ?? `${this.restoreMark} token${this.#counter}`) : 'missing')),
       list: () => request('list', () => (this.exists ? { entries: [...this.files.values()].map((f) => ({ ...f.entry })), restoreMark: this.restoreMark } : null)),
       read: (key) => request('read', () => ({ bytes: get(key).bytes.slice(), entry: { ...get(key).entry } })),
       write: (name, bytes, { mtime, ifMatch }) =>
