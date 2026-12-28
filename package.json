@@ -9,7 +9,7 @@
     "test": "vitest run",
     "test:server": "vitest run --config vitest.server.config.ts",
     "check": "tsc --noEmit",
-    "sim": "SIM_RUNS=50000 vitest run tests/sim/simulator.test.ts"
+    "sim": "SIM_RUNS=50000 vitest run tests/sim/simulator-"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
