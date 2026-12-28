@@ -5,6 +5,7 @@ const encodePath = (path: string): string => path.split('/').map(encodeURICompon
 
 /** Turns vault keys into addresses on a Nextcloud, and back. The only place where names are encoded. */
 export class Paths {
+  readonly #files: string;
   readonly #uploads: string;
   readonly #root: string;
   /** The decoded path of the vault folder. */
@@ -15,7 +16,8 @@ export class Paths {
     const dav = `${url.replace(/\/+$/, '')}/remote.php/dav`;
     const inside = folder.replace(/^\/+|\/+$/g, '');
     this.#uploads = `${dav}/uploads/${encodeURIComponent(user)}`;
-    this.#root = `${dav}/files/${encodeURIComponent(user)}/${encodePath(inside)}`;
+    this.#files = `${dav}/files/${encodeURIComponent(user)}`;
+    this.#root = `${this.#files}/${encodePath(inside)}`;
     this.#rootPath = decodeURIComponent(new URL(this.#root).pathname);
   }
 
@@ -26,6 +28,12 @@ export class Paths {
       throw new SyncError('refused', `${key} is not a possible name on the server`, key);
     }
     return `${this.#root}/${encodePath(normalizeKey(key))}`;
+  }
+
+  /** The addresses of all folders a file is in, from the top. The vault folder and those above it are included. */
+  foldersAbove(key: string): string[] {
+    const parts = this.url(key).slice(this.#files.length + 1).split('/').slice(0, -1);
+    return parts.map((_, i) => `${this.#files}/${parts.slice(0, i + 1).join('/')}`);
   }
 
   /** The key for an address the server sent, or `null` if it lies outside the vault folder. */

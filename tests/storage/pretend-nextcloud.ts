@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SyncError } from '../../src/core/errors.ts';
+import type { RemoteEntry } from '../../src/core/types.ts';
 import { FakeServer } from '../sim/fake-server.ts';
 
 export type Fault = { status: number; headers?: Record<string, string> } | 'cut-off' | 'no-reply' | 'reply-lost' | undefined;
@@ -132,9 +133,14 @@ export class PretendNextcloud {
     for (const key of this.files.files.keys()) for (let f = parentOf(`${this.folder}/${key}`); f; f = parentOf(f)) all.add(f);
     return all;
   }
-  #file(path: string): { etag: string; fileId: string; size: number; mtime: number } | undefined {
+  #file(path: string): { etag: string; realEtag: string; fileId: string; size: number; mtime: number } | undefined {
     const key = this.#key(path);
-    return key ? this.files.files.get(key)?.entry : undefined;
+    const entry = key ? this.files.files.get(key)?.entry : undefined;
+    return entry && { ...entry, realEtag: entry.etag, etag: this.#etag(entry) };
+  }
+  /** As Nextcloud makes them: from time, place and size, so not every new text gets a new one. */
+  #etag({ fileId, mtime, size }: { fileId: string; mtime: number; size: number }): string {
+    return createHash('md5').update(`${mtime} ${fileId} ${size}`).digest('hex');
   }
   /** Follows from everything inside, so it changes whenever anything inside does. */
   #folderEtag(path: string): string {
@@ -162,7 +168,7 @@ export class PretendNextcloud {
     const mark = this.files.restoreMark;
     const items = paths.map((p) => {
       const f = this.#file(p);
-      const checksum = f && this.#checksums.get(p)?.etag === f.etag ? this.#checksums.get(p)?.checksum : '';
+      const checksum = f && this.#checksums.get(p)?.etag === f.realEtag ? this.#checksums.get(p)?.checksum : '';
       const found = [
         `<d:getetag>${xml(`"${f?.etag ?? this.#folderEtag(p)}"`)}</d:getetag>`,
         `<d:getlastmodified>${new Date(f?.mtime ?? 1_800_000_000_000).toUTCString()}</d:getlastmodified>`,
@@ -184,7 +190,7 @@ export class PretendNextcloud {
 
   async #get({ path }: Asked): Promise<Reply> {
     const { bytes, entry } = await this.files.client().read(this.#key(path) ?? '');
-    const etag = `"${entry.etag}"`;
+    const etag = `"${this.#etag(entry)}"`;
     return { status: 200, headers: { etag, 'oc-etag': etag, 'last-modified': new Date(entry.mtime).toUTCString() }, body: bytes };
   }
 
@@ -194,8 +200,9 @@ export class PretendNextcloud {
     const refused = this.#refuseName(asked.path) ?? this.#needParent(asked.path);
     if (refused) return refused;
     const had = this.#file(asked.path);
-    const entry = await this.#store(asked.path, asked.body, condition, asked.headers);
-    const etag = `"${entry.etag}"`;
+    if (condition !== null && had?.etag !== condition) return problem(412, 'None of the specified ETags matched');
+    const entry = await this.#store(asked.path, asked.body, had && condition !== null ? had.realEtag : null, asked.headers);
+    const etag = `"${this.#etag(entry)}"`;
     return { status: had ? 204 : 201, headers: { etag, 'oc-etag': etag, 'oc-fileid': this.#id(entry.fileId), ...(asked.headers['x-oc-mtime'] ? { 'x-oc-mtime': 'accepted' } : {}) } };
   }
 
@@ -203,8 +210,10 @@ export class PretendNextcloud {
     const condition = this.#condition(asked);
     if (!condition) return problem(400, 'A delete without a condition');
     for (let f = parentOf(asked.path); f; f = parentOf(f)) this.#folders.add(f); // the folder stays
-    if (!this.#file(asked.path)) return problem(412, 'An If-Match header was specified and the resource did not exist');
-    await this.files.client().delete(this.#key(asked.path) ?? '', { ifMatch: condition });
+    const file = this.#file(asked.path);
+    if (!file) return problem(412, 'An If-Match header was specified and the resource did not exist');
+    if (file.etag !== condition) return problem(412, 'None of the specified ETags matched');
+    await this.files.client().delete(this.#key(asked.path) ?? '', { ifMatch: file.realEtag });
     return { status: 204 };
   }
 
@@ -219,7 +228,7 @@ export class PretendNextcloud {
     if (refused) return refused;
     if (this.#file(to)) return problem(412, 'The destination node already exists, and the overwrite header is set to false');
     for (let f = parentOf(asked.path); f; f = parentOf(f)) this.#folders.add(f);
-    const { fileId, etag } = await this.files.client().move(this.#key(asked.path) ?? '', this.#key(to) ?? '', { ifMatch: condition });
+    const { fileId, etag } = await this.files.client().move(this.#key(asked.path) ?? '', this.#key(to) ?? '', { ifMatch: from.realEtag });
     const checksum = this.#checksums.get(asked.path);
     if (checksum) this.#checksums.set(to, { ...checksum, etag });
     return { status: 201, headers: { 'oc-fileid': this.#id(fileId) } };
@@ -258,7 +267,7 @@ export class PretendNextcloud {
     const had = this.#file(target);
     const [, uri = '', etag = ''] = /^<([^>]+)> \(\["([^"]+)"\]\)$/.exec(asked.headers['if'] ?? '') ?? [];
     if (asked.headers['overwrite'] === 'F' ? had : uri !== asked.headers['destination'] || had?.etag !== etag) return problem(412, 'The condition was not met');
-    await this.#store(target, whole, had?.etag ?? null, asked.headers);
+    await this.#store(target, whole, had?.realEtag ?? null, asked.headers);
     this.uploads.delete(id);
     return { status: had ? 204 : 201, headers: { 'oc-fileid': this.#id(this.#file(target)?.fileId ?? '') } };
   }
@@ -282,7 +291,7 @@ export class PretendNextcloud {
   #needParent(path: string): Reply | null {
     return this.#allFolders().has(parentOf(path)) ? null : problem(409, 'Files cannot be created in non-existent collections');
   }
-  async #store(path: string, bytes: Uint8Array, ifMatch: string | null, headers: Record<string, string>): Promise<{ etag: string; fileId: string }> {
+  async #store(path: string, bytes: Uint8Array, ifMatch: string | null, headers: Record<string, string>): Promise<RemoteEntry> {
     const mtime = headers['x-oc-mtime'] ? Number(headers['x-oc-mtime']) * 1000 : Date.now();
     const entry = await this.files.client().write(this.#key(path) ?? '', bytes, { mtime, ifMatch });
     this.#checksums.set(path, { etag: entry.etag, checksum: headers['oc-checksum'] ?? '' });

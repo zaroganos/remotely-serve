@@ -85,6 +85,12 @@ describe('with a file two folders down', () => {
     expect((await send('DELETE', 'vault/a/b/n.md')).status).toBe(400);
     expect((await send('DELETE', 'vault/a')).status).toBe(400);
   });
+  test('a new text of the same size and time keeps the old ETag', async () => {
+    const again = await send('PUT', 'vault/a/b/n.md', { 'if-match': etagOf(put), 'x-oc-mtime': '1800000000' }, 'two');
+    expect(etagOf(again)).toBe(etagOf(put));
+    const later = await send('PUT', 'vault/a/b/n.md', { 'if-match': etagOf(put), 'x-oc-mtime': '1800000001' }, 'two');
+    expect(etagOf(later)).not.toBe(etagOf(put));
+  });
   test('writing without a checksum clears the old one', async () => {
     await send('PUT', 'vault/a/b/n.md', { 'if-match': etagOf(put) }, 'two');
     expect((await list('vault/a/b/n.md', '0'))[0]?.checksum).toBe('');

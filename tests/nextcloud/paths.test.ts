@@ -42,6 +42,13 @@ test('names survive the way there and back', () => {
   }));
 });
 
+test('the folders above a file, from the top, including those of the vault folder', () => {
+  const deep = new Paths({ url: 'https://example.com', user: 'ada', folder: 'my notes/vault' });
+  const files = 'https://example.com/remote.php/dav/files/ada';
+  expect(deep.foldersAbove('a/b/n.md')).toEqual([`${files}/my%20notes`, `${files}/my%20notes/vault`, `${files}/my%20notes/vault/a`, `${files}/my%20notes/vault/a/b`]);
+  expect(deep.foldersAbove('n.md')).toEqual([`${files}/my%20notes`, `${files}/my%20notes/vault`]);
+});
+
 test('names that would leave the folder are refused', () => {
   for (const key of ['../n.md', 'a/../../n.md', './n.md', 'a//n.md']) expect(() => paths.url(key)).toThrow(/name/);
 });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { describe, test, type ExpectStatic } from 'vitest';
 import type { RemoteEntry, Storage } from '../../src/core/types.ts';
 
 export interface Place {
@@ -14,31 +14,51 @@ const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const text = (b: Uint8Array): string => new TextDecoder().decode(b);
 const NEW = { mtime: 1_800_000_000_999, ifMatch: null };
 
-/** What every `Storage` must do. */
+interface Tools {
+  /** Tests that overlap each need their own. */
+  expect: ExpectStatic;
+  storage: Storage;
+  other: Storage;
+  put: (key: string, content: string, ifMatch?: string | null, by?: Storage) => Promise<RemoteEntry>;
+  entries: (from?: Storage) => Promise<RemoteEntry[]>;
+  keys: () => Promise<string[]>;
+  /** As the other device reads it. */
+  content: (key: string) => Promise<string>;
+}
+
+function toolsFor({ storage, other }: Place, expect: ExpectStatic): Tools {
+  const entries = async (from = storage): Promise<RemoteEntry[]> => (await from.list())?.entries ?? [];
+  return {
+    expect,
+    storage,
+    other,
+    entries,
+    put: (key, content, ifMatch = null, by = storage) => by.write(key, bytes(content), { ...NEW, ifMatch }),
+    keys: async () => (await entries()).map((e) => e.key).sort(),
+    content: async (key) => text((await other.read(key)).bytes),
+  };
+}
+
+/** What every `Storage` must do. The tests overlap, each in a place of its own. */
 export function describeStorage(name: string, open: () => Promise<Place>): void {
-  describe(name, () => {
-    let place: Place;
-    let storage: Storage;
-    let other: Storage;
-    beforeEach(async () => {
-      place = await open();
-      ({ storage, other } = place);
+  const check = (what: string, work: (tools: Tools) => Promise<void>): void =>
+    test.concurrent(what, async ({ expect }) => {
+      const place = await open();
+      try {
+        await work(toolsFor(place, expect));
+      } finally {
+        await place.close();
+      }
     });
-    afterEach(() => place.close());
 
-    const entries = async (from = storage): Promise<RemoteEntry[]> => (await from.list())?.entries ?? [];
-    const keys = async (from = storage): Promise<string[]> => (await entries(from)).map((e) => e.key).sort();
-    const content = async (key: string): Promise<string> => text((await other.read(key)).bytes);
-    const put = (key: string, content: string, ifMatch: string | null = null, by = storage): Promise<RemoteEntry> =>
-      by.write(key, bytes(content), { ...NEW, ifMatch });
-
-    test('a folder that does not exist lists as null, and the first write creates it', async () => {
+  describe(name, () => {
+    check('a folder that does not exist lists as null, and the first write creates it', async ({ expect, storage, put, keys }) => {
       expect(await storage.list()).toBeNull();
       await put('n.md', 'one');
       expect(await keys()).toEqual(['n.md']);
     });
 
-    test('write, list and read agree', async () => {
+    check('write, list and read agree', async ({ expect, storage, other, put, entries }) => {
       const written = await put('dir/n.md', 'one');
       expect(written).toMatchObject({ key: 'dir/n.md', size: 3, mtime: 1_800_000_000_000 });
       expect(written.etag).not.toBe('');
@@ -48,7 +68,7 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       expect(await other.read('dir/n.md')).toEqual({ bytes: bytes('one'), entry: written });
     });
 
-    test('a file is only replaced by someone who knows its latest version', async () => {
+    check('a file is only replaced by someone who knows its latest version', async ({ expect, put, keys, content }) => {
       const first = await put('n.md', 'one');
       const second = await put('n.md', 'two', first.etag);
       expect(second.fileId).toBe(first.fileId);
@@ -60,19 +80,35 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       expect(await keys()).toEqual(['n.md']);
     });
 
-    test('of two devices creating the same file, one succeeds', async () => {
+    check('every version is told apart, even of equal size, and whatever time it has', async ({ expect, storage, other, put, entries, content }) => {
+      let entry = await put('n.md', '- [ ] a');
+      const seen = [entry.etag];
+      const later = NEW.mtime + 5000;
+      for (const [content, mtime, by] of [['- [x] a', NEW.mtime, storage], ['- [ ] b', NEW.mtime, other], ['- [x] b', later, storage], ['- [ ] c', NEW.mtime, other], ['- [x] c', NEW.mtime, storage]] as const) {
+        const listed = (await entries(by)).find((e) => e.key === 'n.md');
+        expect(listed?.etag).toBe(entry.etag);
+        entry = await by.write('n.md', bytes(content), { mtime, ifMatch: entry.etag });
+        expect(seen).not.toContain(entry.etag);
+        expect(await entries()).toEqual([entry]);
+        seen.push(entry.etag);
+      }
+      const inARow = await put('n.md', '- [ ] d', entry.etag);
+      expect(seen).not.toContain(inARow.etag);
+    });
+
+    check('of two devices creating the same file, one succeeds', async ({ expect, other, put }) => {
       const results = await Promise.allSettled([put('n.md', 'mine'), put('n.md', 'yours', null, other)]);
       expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
       expect(results.find((r) => r.status === 'rejected')?.reason).toMatchObject({ code: expect.stringMatching(/changed|busy/) });
     });
 
-    test('missing folders are created, also by several files at once', async () => {
+    check('missing folders are created, also by several files at once', async ({ expect, put, keys }) => {
       await put('a/b/c/n.md', 'deep');
       await Promise.all([1, 2, 3, 4].map((n) => put(`new/folder/${n}.md`, String(n))));
       expect(await keys()).toEqual(['a/b/c/n.md', 'new/folder/1.md', 'new/folder/2.md', 'new/folder/3.md', 'new/folder/4.md']);
     });
 
-    test('any bytes come back as they were', async () => {
+    check('any bytes come back as they were', async ({ expect, storage }) => {
       const raw = Uint8Array.from({ length: 512 }, (_, i) => i % 256);
       await storage.write('raw.bin', raw, NEW);
       await storage.write('empty.md', new Uint8Array(), NEW);
@@ -80,7 +116,7 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       expect((await storage.read('empty.md')).bytes).toEqual(new Uint8Array());
     });
 
-    test('a moved file keeps its id, and its new folder is created', async () => {
+    check('a moved file keeps its id, and its new folder is created', async ({ expect, storage, put, keys, content }) => {
       const before = await put('n.md', 'one');
       const moved = await storage.move('n.md', 'new/folder/m.md', { ifMatch: before.etag });
       expect(moved).toMatchObject({ key: 'new/folder/m.md', fileId: before.fileId });
@@ -88,13 +124,13 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       expect(await content('new/folder/m.md')).toBe('one');
     });
 
-    test('a file can be moved to the same name in other case', async () => {
+    check('a file can be moved to the same name in other case', async ({ expect, storage, put, keys }) => {
       const before = await put('note.md', 'one');
       await storage.move('note.md', 'Note.md', { ifMatch: before.etag });
       expect(await keys()).toEqual(['Note.md']);
     });
 
-    test('a move never replaces a file, nor moves a version it does not know', async () => {
+    check('a move never replaces a file, nor moves a version it does not know', async ({ expect, storage, other, put, keys, content }) => {
       const a = await put('a.md', 'a');
       await put('b.md', 'b');
       await expect(storage.move('a.md', 'b.md', { ifMatch: a.etag })).rejects.toMatchObject({ code: 'changed' });
@@ -104,7 +140,7 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       expect(await keys()).toEqual(['a.md', 'b.md']);
     });
 
-    test('an edit by another device just after a move is not overwritten', async () => {
+    check('an edit by another device just after a move is not overwritten', async ({ expect, storage, other, put, entries, content }) => {
       const before = await put('n.md', 'one');
       const moved = await storage.move('n.md', 'm.md', { ifMatch: before.etag });
       const theirs = (await entries(other)).find((e) => e.key === 'm.md');
@@ -113,7 +149,7 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       expect(await content('m.md')).toBe('theirs');
     });
 
-    test('a file is only deleted by someone who knows its latest version', async () => {
+    check('a file is only deleted by someone who knows its latest version', async ({ expect, storage, put, keys }) => {
       const first = await put('dir/n.md', 'one');
       const second = await put('dir/n.md', 'two', first.etag);
       await expect(storage.delete('dir/n.md', { ifMatch: first.etag })).rejects.toMatchObject({ code: 'changed' });
@@ -123,13 +159,13 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       await expect(storage.delete('dir/n.md', { ifMatch: second.etag })).rejects.toMatchObject({ code: expect.stringMatching(/changed|not-found/) });
     });
 
-    test('a missing file cannot be read', async () => {
+    check('a missing file cannot be read', async ({ expect, storage, put }) => {
       await put('n.md', 'one');
       await expect(storage.read('missing.md')).rejects.toMatchObject({ code: 'not-found' });
       await expect(storage.read('missing/folder/n.md')).rejects.toMatchObject({ code: 'not-found' });
     });
 
-    test('the change token follows every change by another device, however deep', async () => {
+    check('the change token follows every change by another device, however deep', async ({ expect, storage, other, put }) => {
       await storage.changeToken(); // works without the folder
       const file = await put('a/b/c/n.md', 'one');
       let token = await storage.changeToken();
@@ -147,13 +183,13 @@ export function describeStorage(name: string, open: () => Promise<Place>): void 
       await differs();
     });
 
-    test('unusual names come back exactly', async () => {
+    check('unusual names come back exactly', async ({ expect, put, keys, content }) => {
       await Promise.all(ODD_NAMES.map((n) => put(`odd & 100%/${n}`, n)));
       expect(await keys()).toEqual(ODD_NAMES.map((n) => `odd & 100%/${n}`).sort());
       for (const n of ODD_NAMES) expect(await content(`odd & 100%/${n}`)).toBe(n);
     });
 
-    test('accents are listed in one spelling, whichever way they were written', async () => {
+    check('accents are listed in one spelling, whichever way they were written', async ({ expect, put, keys, content }) => {
       const key = '\u00fcn\u00ef.md';
       await put(key.normalize('NFD'), 'x');
       expect(await keys()).toEqual([key]);
