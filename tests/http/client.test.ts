@@ -99,6 +99,9 @@ describe('trying again', () => {
     const body = new Uint8Array(1_000_000);
     expect(await failure(http.request({ ...GET, method: 'PUT', body }, EXPECT))).toMatchObject({ code: 'offline' });
     expect(timeouts).toEqual(Array(5).fill(40_000));
+    timeouts.length = 0;
+    await failure(http.request(GET, { ...EXPECT, patience: 120_000 }));
+    expect(timeouts).toEqual(Array(5).fill(120_000));
   });
 });
 

@@ -1,5 +1,6 @@
 import * as fc from 'fast-check';
 import type { Answer, Question } from '../../src/plan/brakes.ts';
+import type { Storage } from '../../src/core/types.ts';
 import { MemoryRecords } from '../../src/records/memory.ts';
 import { FakeDevice } from './fake-device.ts';
 import { FakeServer, type Faults } from './fake-server.ts';
@@ -49,6 +50,10 @@ export interface Options {
   anchor?: boolean;
   movesChangeEtag?: boolean;
   atOnce?: number;
+  /** Where the server's files are kept, if someone else serves them. */
+  server?: FakeServer;
+  /** How a device reaches the server, if not directly. */
+  connect?: (device: FakeDevice, faults: Faults) => Storage;
 }
 
 const ANCHOR = 'anchor.md';
@@ -60,7 +65,8 @@ const count = (text: string, word: string): number => text.match(new RegExp(`\\b
 
 /** Plays a history on three devices, then lets everything sync in peace. */
 export async function runHistory(steps: Step[], options: Options = {}): Promise<Outcome> {
-  const server = new FakeServer();
+  const server = options.server ?? new FakeServer();
+  const connect = options.connect ?? ((_device: FakeDevice, faults: Faults): Storage => server.client(faults));
   server.movesChangeEtag = options.movesChangeEtag ?? false;
   const devices = [new FakeDevice('Laptop'), new FakeDevice('Phone', -DAY), new FakeDevice('Tablet', DAY)];
   for (const device of devices.slice(0, 2)) device.templates = [TEMPLATE];
@@ -72,7 +78,7 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
   const trashing = new Set<string>();
   if (options.anchor) {
     devices[0]?.create(ANCHOR, 'anchor');
-    for (const device of devices) await device.sync(server.client());
+    for (const device of devices) await device.sync(connect(device, {}));
   }
   const owed = new Set<string>();
   let words = 0;
@@ -147,7 +153,7 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
     try {
       if (typing !== undefined) for (const key of [...device.files.keys()].slice(typing, typing + 1)) device.typing.add(key);
       const answers = other ? (asked.get(device) ?? []).map((q) => otherAnswer(device, q)) : [];
-      asked.set(device, (await device.sync(server.client(faults), answers)).questions);
+      asked.set(device, (await device.sync(connect(device, faults), answers)).questions);
     } catch (error) {
       if (!(error instanceof Crash)) throw error;
     } finally {
@@ -182,8 +188,8 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
   for (let i = 0; i < 12 && !settled && !options.stopThere; i++) {
     settled = true;
     for (const device of devices) {
-      let report = await device.sync(server.client());
-      if (report.questions.length) report = await device.sync(server.client(), report.questions.map(answer));
+      let report = await device.sync(connect(device, {}));
+      if (report.questions.length) report = await device.sync(connect(device, {}), report.questions.map(answer));
       if (report.outcome !== 'nothing-changed') settled = false;
     }
   }

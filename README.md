@@ -18,9 +18,10 @@ Nextcloud comes first. Other storage may follow.
 
 ## Development
 
-The sync logic is written and tested; the Nextcloud and Obsidian parts are not there yet.
+The sync logic and the Nextcloud part are written and tested; the Obsidian part is not there yet.
 
 - `npm test` runs everything, including 2,000 random histories in the simulator (`npm run sim` runs 50,000).
+- `npm run test:server` runs against a real Nextcloud, with an account made for it. It is skipped unless `~/.config/remotely-serve/test-server.json` holds `url`, `user` (starting with `remotely-serve-test`) and `password` (an app password), readable by you only. `node scripts/measure-server.ts` measures speed there.
 - `node scripts/check-real-notes.ts <vault> <daily-notes folder> <template file>` tries the merging on a real vault. It only reads, and prints only counts.
 
 ## License

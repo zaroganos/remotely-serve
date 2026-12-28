@@ -17,6 +17,8 @@ export interface Expectation {
   /** Completes "Could not …" in error messages. */
   doing: string;
   key?: string;
+  /** How long the server may take to start answering, in ms. */
+  patience?: number;
 }
 
 const RETRY_WAITS = [1000, 2000, 4000, 8000];
@@ -63,12 +65,12 @@ export class HttpClient {
    * A request without a reply may still be carried out by the server, even after the next try. So every request that
    * changes something must be conditional.
    */
-  async request(request: HttpRequest, { ok, doing, key }: Expectation): Promise<HttpResponse> {
+  async request(request: HttpRequest, { ok, doing, key, patience = 30_000 }: Expectation): Promise<HttpResponse> {
     const fail = ({ code, says }: Problem): never => {
       throw new SyncError(code, `Could not ${doing}: ${says}`, key);
     };
     for (let attempt = 0; ; attempt++) {
-      const response = await this.#oneTurn(request);
+      const response = await this.#oneTurn(request, patience);
       if (response && ok.includes(response.status)) return response;
       if (this.#signedOut) return fail({ code: 'sign-in', says: 'the server no longer accepts this sign-in', passing: false });
 
@@ -80,12 +82,12 @@ export class HttpClient {
   }
 
   /** Waits for a place and sends the request once. `null` means no reply came. */
-  async #oneTurn(request: HttpRequest): Promise<HttpResponse | null> {
+  async #oneTurn(request: HttpRequest, patience: number): Promise<HttpResponse | null> {
     if (this.#underWay >= this.#limit) await new Promise<void>((resolve) => this.#waiting.push(resolve));
     else this.#underWay++;
     try {
       if (this.#signedOut) return null;
-      const response = await this.#sendInTime(request);
+      const response = await this.#sendInTime(request, patience);
       this.#learnFrom(response);
       return response;
     } finally {
@@ -97,8 +99,8 @@ export class HttpClient {
     }
   }
 
-  #sendInTime(request: HttpRequest): Promise<HttpResponse | null> {
-    const time = 30_000 + Math.ceil((request.body?.length ?? 0) / 100_000) * 1000;
+  #sendInTime(request: HttpRequest, patience: number): Promise<HttpResponse | null> {
+    const time = patience + Math.ceil((request.body?.length ?? 0) / 100_000) * 1000;
     return new Promise((resolve) => {
       const cancel = this.#timer(time, () => resolve(null));
       this.#send(request)

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { HttpClient } from '../../src/http/client.ts';
 
 export interface TestServer {
   url: string;
@@ -24,3 +25,12 @@ export function readTestServer(path = DEFAULT_PATH): TestServer | null {
 
 /** A new folder for one run. Nothing outside it is touched. */
 export const testFolder = (): string => `rs-test-${randomBytes(6).toString('hex')}`;
+
+/** Removes a run's folder, and empties the test account's trash. */
+export async function cleanUp({ url, user, password }: TestServer, run: string, http: HttpClient): Promise<void> {
+  if (!/^rs-test-[0-9a-f]{12}$/.test(run)) throw new Error(`${run} is not a test folder`);
+  const headers = { authorization: `Basic ${btoa(`${user}:${password}`)}` };
+  const dav = `${url}/remote.php/dav`;
+  await http.request({ method: 'DELETE', url: `${dav}/files/${user}/${run}`, headers }, { ok: [204, 404], doing: 'remove the test folder' });
+  await http.request({ method: 'DELETE', url: `${dav}/trashbin/${user}/trash`, headers }, { ok: [204, 404], doing: "empty the test account's trash" });
+}

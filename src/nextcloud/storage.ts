@@ -40,6 +40,8 @@ interface Stored {
 /** Nextcloud refuses times up to one day after the start of 1970. */
 const EARLIEST_TIME = 86_401_000;
 const READS = 3;
+/** Listing a big vault in one request takes the server many seconds. */
+const LISTING_TIME = 120_000;
 
 /**
  * A vault folder on a Nextcloud. Requests can be repeated, or arrive late, so each one that changes something names the
@@ -134,7 +136,7 @@ export class NextcloudStorage implements Storage {
   async #propfind(key: string, depth: '0' | '1' | 'infinity'): Promise<Item[] | null> {
     const headers = { depth, 'content-type': 'application/xml; charset=utf-8' };
     try {
-      const { bytes } = await this.#request('PROPFIND', this.#paths.url(key), headers, { ok: [207], doing: key ? `look up ${key}` : 'list the server folder', key }, PROPFIND_BODY);
+      const { bytes } = await this.#request('PROPFIND', this.#paths.url(key), headers, { ok: [207], doing: key ? `look up ${key}` : 'list the server folder', key, ...(depth === 'infinity' ? { patience: LISTING_TIME } : {}) }, PROPFIND_BODY);
       return parseMultistatus(new TextDecoder().decode(bytes));
     } catch (error) {
       if (error instanceof SyncError && error.code === 'not-found') return null;
