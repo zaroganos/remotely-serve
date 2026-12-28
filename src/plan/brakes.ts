@@ -31,13 +31,17 @@ export function deleteLimit(recordCount: number): number {
 }
 
 /**
- * Whether the records describe a server folder that is gone: the person said so, or not one recorded file is there. They
- * are worthless then. Followed anyway, they would make every file that isn't back yet look deleted, and every file that
- * is back, however old, look like a newer version.
+ * Whether the records describe a server folder that is gone: the person said so, the server was restored from a backup,
+ * or not one recorded file is there. They are worthless then. Followed anyway, they would make every file that isn't back
+ * yet look deleted, and every file that is back, however old, look like a newer version.
  */
-export function serverReplaced({ remote, records }: Pick<BrakeInput, 'remote' | 'records'>, answers: Answer[]): boolean {
+export function serverReplaced(
+  { remote, records, restored }: Pick<BrakeInput, 'remote' | 'records'> & { restored: boolean },
+  answers: Answer[],
+): boolean {
   if (records.length === 0) return false;
   if (remote === null || remote.length === 0) return answers.some((a) => a.to === 'server-empty');
+  if (restored) return true;
   const there = new Set(remote.map((f) => f.fileId));
   return !records.some((r) => there.has(r.fileId));
 }

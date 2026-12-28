@@ -365,5 +365,6 @@ Order inside a round: moves one by one, then everything that isn't a removal in 
 ## Left for later steps
 
 - Step 3: Nextcloud's browser login (Login Flow v2), and telling the login name from the user id; Obsidian's `requestUrl` as `Send`; removing folders that a sync emptied, here and on the server (Nextcloud can't delete a folder "only if still empty", so this needs care); the skip list, passed in as `takesPart`; and what step 1 left for it.
+- Step 3 also: writing a local file must check and write in one go (Obsidian's `Vault.process` for notes). The simulator showed that a gap of an instant between the two is enough to lose typing once several files sync at once.
 - Step 4: whether iPhones answer repeated requests from a cache.
 - Later, if the numbers ask for it: downloading a whole folder as one archive on a new device, Nextcloud's bulk upload, and its push service instead of asking every minute.

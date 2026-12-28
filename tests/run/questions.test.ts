@@ -33,6 +33,7 @@ beforeEach(async () => {
   server = new FakeServer();
   a = new FakeDevice('Laptop');
   b = new FakeDevice('Phone');
+  a.atOnce = b.atOnce = 1; // so an interruption falls between two files
   for (const key of NOTES) a.create(key, `text of ${key}`);
   await settle();
 });

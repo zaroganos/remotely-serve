@@ -6,6 +6,7 @@ export class MemoryRecords implements RecordStore {
   #sent = new Map<string, Sent>();
   #arriving = new Map<string, Arrival>();
   #renames: Rename[] = [];
+  #restoreMark: string | null = null;
   #token: string | null = null;
   #undecided: string[] = [];
 
@@ -44,6 +45,12 @@ export class MemoryRecords implements RecordStore {
   }
   async removeArriving(key: string): Promise<void> {
     this.#arriving.delete(key);
+  }
+  async restoreMark(): Promise<string | null> {
+    return this.#restoreMark;
+  }
+  async setRestoreMark(mark: string): Promise<void> {
+    this.#restoreMark = mark;
   }
   async clear(): Promise<void> {
     this.#records.clear();

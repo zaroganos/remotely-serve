@@ -7,7 +7,7 @@ interface Schema extends DBSchema {
   sent: { key: string; value: Sent };
   arriving: { key: string; value: Arrival };
   renames: { key: number; value: Rename };
-  state: { key: 'token' | 'undecided'; value: string | string[] };
+  state: { key: 'token' | 'undecided' | 'restoreMark'; value: string | string[] };
 }
 
 /** Records kept in IndexedDB. Each vault has its own database, so one can't be mistaken for another. */
@@ -53,8 +53,14 @@ export async function openIdbRecords(vaultId: string): Promise<RecordStore> {
     async clear() {
       const stores = ['records', 'sent', 'arriving', 'renames', 'state'] as const;
       const tx = db.transaction(stores, 'readwrite');
+      const mark = await tx.objectStore('state').get('restoreMark');
       await Promise.all(stores.map((name) => tx.objectStore(name).clear()));
+      if (mark !== undefined) await tx.objectStore('state').put(mark, 'restoreMark');
       await tx.done;
+    },
+    restoreMark: async () => ((await db.get('state', 'restoreMark')) as string | undefined) ?? null,
+    async setRestoreMark(mark) {
+      await db.put('state', mark, 'restoreMark');
     },
     renames: () => db.getAll('renames'),
     async addRename({ from, to }) {

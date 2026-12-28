@@ -31,6 +31,17 @@ export class FakeServer {
     return new Map([...this.files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, f]) => [key, new TextDecoder().decode(f.bytes)]));
   }
 
+  backUp(): Map<string, Stored> {
+    return new Map([...this.files].map(([key, f]) => [key, { bytes: f.bytes.slice(), entry: { ...f.entry } }]));
+  }
+  /** Files go back to how they were, with their old ids and ETags. */
+  restore(backup: Map<string, Stored>, mark: string): void {
+    this.files = new Map(backup);
+    this.exists = true;
+    this.restoreMark = mark;
+    this.#counter++;
+  }
+
   client(faults: Faults = {}): Storage {
     let n = 0;
     const request = async <T>(what: string, work: () => T): Promise<T> => {

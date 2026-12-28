@@ -25,6 +25,8 @@ export class FakeDevice implements LocalFiles {
   kept: { key: string; text: string }[] = [];
   typing = new Set<string>();
   templates: string[] = [];
+  /** How many files a sync works on at the same time. */
+  atOnce = 4;
   /** Called before each file or record operation of a sync, counting from 1. May edit the vault, or throw to simulate a crash. */
   onOperation: ((n: number) => void) | undefined;
   #operations = 0;
@@ -67,7 +69,7 @@ export class FakeDevice implements LocalFiles {
   sync(storage: Storage, answers: Answer[] = []): Promise<SyncReport> {
     this.#operations = 0;
     return syncOnce(
-      { storage, files: this, records: this.#watched(this.records), deviceName: this.name, templates: async () => this.templates, formatTime: (ms) => new Date(ms).toISOString().slice(0, 16) },
+      { atOnce: this.atOnce, storage, files: this, records: this.#watched(this.records), deviceName: this.name, templates: async () => this.templates, formatTime: (ms) => new Date(ms).toISOString().slice(0, 16) },
       answers,
     );
   }
@@ -85,7 +87,7 @@ export class FakeDevice implements LocalFiles {
   }
   async write(key: string, bytes: Uint8Array, { mtime, expectHash }: { mtime: number; expectHash: string | null }): Promise<LocalStat> {
     this.#operation();
-    await this.#check(key, expectHash);
+    (await this.#check(key, expectHash))();
     this.files.set(key, { bytes: bytes.slice(), mtime, untouched: false });
     return { key, size: bytes.length, mtime };
   }
@@ -98,7 +100,7 @@ export class FakeDevice implements LocalFiles {
   }
   async trash(key: string, { expectHash }: { expectHash: string }): Promise<void> {
     this.#operation();
-    await this.#check(key, expectHash);
+    (await this.#check(key, expectHash))();
     this.files.delete(key);
   }
   async keepOldVersion(key: string, bytes: Uint8Array): Promise<void> {
@@ -129,9 +131,12 @@ export class FakeDevice implements LocalFiles {
     if (!file) throw new SyncError('not-found', `${key} is not here`, key);
     return file;
   }
-  async #check(key: string, expectHash: string | null): Promise<void> {
+  /** Returns the last look, to be taken in the same instant as the change itself, so nothing can come between. */
+  async #check(key: string, expectHash: string | null): Promise<() => void> {
     const before = this.files.get(key);
     const hash = before ? await sha256(before.bytes) : null;
-    if (hash !== expectHash || this.files.get(key) !== before) throw new SyncError('changed', `${key} has changed here`, key);
+    return () => {
+      if (hash !== expectHash || this.files.get(key) !== before) throw new SyncError('changed', `${key} has changed here`, key);
+    };
   }
 }

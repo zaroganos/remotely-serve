@@ -81,14 +81,15 @@ describe('an empty or missing server folder', () => {
   });
   test('makes the records worthless once the person says "upload this vault"', () => {
     const records = recorded(some);
-    expect(serverReplaced({ remote: null, records }, [])).toBe(false);
-    expect(serverReplaced({ remote: null, records }, [{ to: 'server-empty', choice: 'upload-vault' }])).toBe(true);
-    expect(serverReplaced({ remote: null, records: [] }, [{ to: 'server-empty', choice: 'upload-vault' }])).toBe(false);
+    expect(serverReplaced({ remote: null, records, restored: false }, [])).toBe(false);
+    expect(serverReplaced({ remote: null, records, restored: false }, [{ to: 'server-empty', choice: 'upload-vault' }])).toBe(true);
+    expect(serverReplaced({ remote: null, records: [], restored: true }, [{ to: 'server-empty', choice: 'upload-vault' }])).toBe(false);
   });
   test('that was filled again by another device makes the records worthless too', () => {
     const again = some.map((key) => R(key, `new-${key}`, `new-id-${key}`));
-    expect(serverReplaced({ remote: again, records: recorded(some) }, [])).toBe(true);
-    expect(serverReplaced({ remote: [...again, ...there(some.slice(0, 1))], records: recorded(some) }, [])).toBe(false);
+    expect(serverReplaced({ remote: again, records: recorded(some), restored: false }, [])).toBe(true);
+    expect(serverReplaced({ remote: there(some), records: recorded(some), restored: true }, [])).toBe(true);
+    expect(serverReplaced({ remote: [...again, ...there(some.slice(0, 1))], records: recorded(some), restored: false }, [])).toBe(false);
   });
   test('without records it is a new setup, and everything uploads', () => {
     expect(run({ local: here(some), remote: null })).toEqual({ actions: some.map((key) => ({ do: 'upload', key, ifMatch: null })), questions: [] });

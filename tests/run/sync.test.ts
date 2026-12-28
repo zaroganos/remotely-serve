@@ -193,6 +193,7 @@ describe('trouble', () => {
     for (const key of ['1.md', '2.md']) await share(key, 'one');
     for (const key of ['1.md', '2.md']) b.type(key, () => 'two');
     await b.sync(server.client());
+    a.atOnce = 1;
     a.onOperation = (n) => {
       if (n === 3) a.typing.add('2.md');
     };
@@ -266,6 +267,35 @@ describe('trouble', () => {
     const names = [...a.contents().keys()].map((key) => key.toLowerCase());
     expect(names).toHaveLength(3);
     expect(new Set(names).size).toBe(3);
+  });
+
+  test('files are synced several at once, and removed only after everything else', async () => {
+    const keys = Array.from({ length: 10 }, (_, i) => `${i}.md`);
+    for (const key of [...keys, 'gone1.md', 'gone2.md']) await share(key, 'one');
+    for (const key of keys) b.type(key, () => 'two');
+    for (const key of ['gone1.md', 'gone2.md']) b.remove(key);
+    await b.sync(server.client());
+
+    const client = server.client();
+    let underWay = 0;
+    let most = 0;
+    const removedWhileReading: number[] = [];
+    const slow = { ...client, read: async (key: string) => {
+      most = Math.max(most, ++underWay);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      const result = await client.read(key);
+      underWay--;
+      return result;
+    } };
+    const trash = a.trash.bind(a);
+    a.trash = async (key, options) => {
+      removedWhileReading.push(underWay);
+      return trash(key, options);
+    };
+    expect((await a.sync(slow)).outcome).toBe('done');
+    expect(most).toBe(4);
+    expect(removedWhileReading).toEqual([0, 0]);
+    expect(a.contents()).toEqual(server.contents());
   });
 
   test('a renamed note being typed in is not deleted on the server', async () => {
@@ -342,7 +372,7 @@ describe('trouble', () => {
     const before = server.requests;
     const report = await a.sync(server.client({ failBefore: (_n, what) => what === 'write', as: 'sign-in' }));
     expect(report.errors.map((e) => e.code)).toEqual(['sign-in']);
-    expect(server.requests - before).toBe(3);
+    expect(server.requests - before).toBe(4);
   });
 
   test('an overwritten version is kept first', async () => {
@@ -362,7 +392,7 @@ describe('trouble', () => {
     b.type('c.canvas', () => 'yours');
     await b.sync(server.client());
     await a.sync(server.client());
-    expect(a.kept).toEqual([{ key: 'c.canvas', text: 'mine' }, { key: 'n.md', text: 'mine\n\nend' }]);
+    expect(new Set(a.kept)).toEqual(new Set([{ key: 'c.canvas', text: 'mine' }, { key: 'n.md', text: 'mine\n\nend' }]));
   });
 
   test('a file that failed to list here is not treated as deleted', async () => {

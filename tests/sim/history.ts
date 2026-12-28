@@ -28,6 +28,8 @@ export type Step =
   | { device: number; act: Act }
   /** `typing` picks a file someone is typing in. `other` answers what was asked last time the less usual way. */
   | { device: number; sync: Trouble | null; typing?: number; other?: boolean }
+  /** The server's files go back to an earlier backup, or a new backup is made. */
+  | { backup: 'make' | 'restore' }
   | { device: number; lose: 'records' };
 
 export interface Outcome {
@@ -46,6 +48,7 @@ export interface Options {
   /** Start with a file that everyone has and nobody touches, so the server never looks lost. */
   anchor?: boolean;
   movesChangeEtag?: boolean;
+  atOnce?: number;
 }
 
 const ANCHOR = 'anchor.md';
@@ -61,6 +64,9 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
   server.movesChangeEtag = options.movesChangeEtag ?? false;
   const devices = [new FakeDevice('Laptop'), new FakeDevice('Phone', -DAY), new FakeDevice('Tablet', DAY)];
   for (const device of devices.slice(0, 2)) device.templates = [TEMPLATE];
+  for (const device of devices) device.atOnce = options.atOnce ?? 1;
+  let backup: ReturnType<FakeServer['backUp']> | undefined;
+  let restores = 0;
   const asked = new Map<FakeDevice, Question[]>();
   /** Files somebody just asked to move to the trash. They won't touch those at the same moment. */
   const trashing = new Set<string>();
@@ -126,10 +132,16 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
 
   const sync = async (device: FakeDevice, { sync: trouble, typing, other }: Extract<Step, { sync: unknown }>): Promise<void> => {
     const faults: Faults = {};
-    if (trouble?.kind === 'fails') faults.failBefore = (n) => n === trouble.request;
+    // After a crash nothing goes on, whatever was under way.
+    let crashed = false;
+    const alive = (): void => {
+      if (crashed) throw new Crash();
+    };
+    faults.failBefore = (n) => (alive(), trouble?.kind === 'fails' && n === trouble.request);
     if (trouble?.kind === 'reply-lost') faults.loseReplyAfter = (n) => n === trouble.request;
     device.onOperation = (n) => {
-      if (trouble?.kind === 'crash' && n === trouble.operation) throw new Crash();
+      if (trouble?.kind === 'crash' && n === trouble.operation) crashed = true;
+      alive();
       if (trouble?.kind === 'person' && n === trouble.operation) void act(device, trouble.act);
     };
     try {
@@ -145,7 +157,20 @@ export async function runHistory(steps: Step[], options: Options = {}): Promise<
     }
   };
 
+  const restore = (): void => {
+    if (!backup) return;
+    // What only the server had is lost with it.
+    const onDevices = wordsIn(devices.flatMap((d) => [...d.contents().values()]).join('\n'));
+    for (const w of owed) if (!onDevices.has(w)) owed.delete(w);
+    server.restore(backup, `restore ${++restores}`);
+  };
+
   for (const step of steps) {
+    if ('backup' in step) {
+      if (step.backup === 'make') backup = server.backUp();
+      else restore();
+      continue;
+    }
     const device = devices[step.device % devices.length] as FakeDevice;
     if ('act' in step) await act(device, step.act);
     else if ('sync' in step) await sync(device, step);
@@ -243,6 +268,7 @@ export const stepArbitrary: fc.Arbitrary<Step> = fc.oneof(
   { weight: 8, arbitrary: fc.record({ device, sync: troubleArbitrary }) },
   { weight: 2, arbitrary: fc.record({ device, sync: troubleArbitrary, typing: small, other: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ device, lose: fc.constant('records' as const) }) },
+  { weight: 1, arbitrary: fc.record({ backup: fc.constantFrom('make' as const, 'make' as const, 'restore' as const) }) },
 );
 
 /** The two promises: no word anyone typed is lost, and everything ends up the same everywhere. */
@@ -264,7 +290,7 @@ export function brokenPromises({ settled, owed, devices, server }: Outcome): str
 export function oneEditor(steps: Step[]): Step[] {
   return steps.flatMap((step): Step[] => {
     if ('act' in step) return [{ ...step, device: 0 }];
-    if ('lose' in step) return [];
+    if ('lose' in step || 'backup' in step) return [];
     const someoneElse = step.device !== 0 && step.sync?.kind === 'person';
     return [{ device: step.device, sync: someoneElse ? null : step.sync, ...(step.typing === undefined ? {} : { typing: step.typing }) }];
   });

@@ -1,10 +1,11 @@
 import { SyncError } from '../core/errors.ts';
 import { sha256 } from '../core/hash.ts';
 import { conflictName, isMergeable } from '../core/keys.ts';
-import type { FileRecord, LocalEntry, LocalFiles, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage, Upload } from '../core/types.ts';
+import type { FileRecord, LocalEntry, LocalFiles, Listing, LocalStat, RecordStore, RemoteEntry, Rename, Sent, Storage, Upload } from '../core/types.ts';
 import { mergeNote, type MergeInput } from '../merge/merge-note.ts';
 import { applyBrakes, serverReplaced, type Answer, type Question } from '../plan/brakes.ts';
-import { makePlan, splitRenames, type Action, type Notice } from '../plan/plan.ts';
+import { runPool } from './pool.ts';
+import { isRemoval, makePlan, splitRenames, type Action, type Notice } from '../plan/plan.ts';
 
 export interface SyncDeps {
   storage: Storage;
@@ -15,6 +16,8 @@ export interface SyncDeps {
   /** The texts a new note may start with, such as the daily-note template. */
   templates: () => Promise<string[]>;
   formatTime: (ms: number) => string;
+  /** How many files to work on at the same time. */
+  atOnce?: number;
 }
 
 export interface SyncReport {
@@ -77,9 +80,9 @@ class Round {
   }
 
   async run(first: boolean): Promise<RoundResult> {
-    const { storage, files, records } = this.#deps;
+    const { storage, files, records, atOnce = 4 } = this.#deps;
     let token: string;
-    let remote: RemoteEntry[] | null;
+    let listing: Listing | null;
     for (const record of await records.all()) this.#records.set(record.key, record);
     for (const sent of await records.sent()) this.#sent.set(sent.key, sent);
     // A rename says nothing about a file that was never synced. Kept, it could be taken for a later file of that name.
@@ -96,19 +99,24 @@ class Round {
       for (const rename of renames.others) await records.removeRename(rename);
       token = await storage.changeToken();
       if (first && this.#answers.length === 0 && token === (await records.token()) && this.#nothingChangedHere(local)) return 'nothing-changed';
-      remote = (await storage.list())?.entries ?? null;
+      listing = await storage.list();
     } catch (error) {
       this.#report.errors.push(asSyncError(error));
       return 'stopped';
     }
 
-    if (serverReplaced({ remote, records: [...this.#records.values()] }, this.#answers)) {
+    const remote = listing?.entries ?? null;
+    const mark = await records.restoreMark();
+    const restored = listing !== null && mark !== null && listing.restoreMark !== mark;
+    if (serverReplaced({ remote, records: [...this.#records.values()], restored }, this.#answers)) {
       await records.clear();
       this.#records.clear();
       this.#sent.clear();
       this.#renames = [];
       undecidedBefore = [];
     }
+    // Only now: if the app dies before the records are dropped, the next sync must notice again.
+    if (listing && listing.restoreMark !== mark) await records.setRestoreMark(listing.restoreMark);
     const known = [...this.#records.values()];
     const plan = makePlan({ local, remote: remote ?? [], records: known, renames: this.#renames, caseInsensitive: files.caseInsensitive });
     const { actions, questions, ...braked } = applyBrakes(plan, { local, remote, records: known, undecided: undecidedBefore }, this.#answers);
@@ -120,22 +128,31 @@ class Round {
     this.#report.notices = [...this.#report.notices.filter((n) => n.about === 'edit-beat-delete'), ...nameClashes];
 
     const skip = new Set([...unreadable, ...local.map((f) => f.key).filter((key) => files.beingTyped(key))]);
-    for (const action of without(actions, skip)) {
+    const carryOut = async (action: Action): Promise<'go-on' | 'stop'> => {
       const names = 'from' in action ? [action.from, action.to] : [action.key];
-      if (!('from' in action) && this.#notMoved.has(action.key)) continue;
+      if (!('from' in action) && this.#notMoved.has(action.key)) return 'go-on';
       if (names.some((key) => files.beingTyped(key))) {
         this.#incomplete = true;
         for (const key of names) this.#notMoved.add(key);
-        continue;
+        return 'go-on';
       }
       const result = await this.#attempt(action);
-      if (result === 'stop') return 'stopped';
+      if (result !== 'done') return result === 'stop' ? 'stop' : 'go-on';
       // Only now is a question about this file settled. If the sync is interrupted before, it is asked again.
-      if (result === 'done' && names.some((key) => undecided.delete(key))) await records.setUndecided([...undecided]);
-      if (result === 'done' && !('from' in action) && cameBack.has(action.key) && this.#records.has(action.key)) {
+      if (names.some((key) => undecided.delete(key))) await records.setUndecided([...undecided]);
+      if (!('from' in action) && cameBack.has(action.key) && this.#records.has(action.key)) {
         this.#report.notices.push({ key: action.key, about: 'edit-beat-delete' });
       }
-    }
+      return 'go-on';
+    };
+    // Moves make room for each other, so they go one by one. Removals come last, when all copies have been made.
+    const possible = without(actions, skip);
+    const stages: [Action[], number][] = [
+      [possible.filter((a) => 'from' in a), 1],
+      [possible.filter((a) => !('from' in a) && !isRemoval(a)), atOnce],
+      [possible.filter(isRemoval), atOnce],
+    ];
+    for (const [stage, workers] of stages) if ((await runPool(stage, workers, carryOut)) === 'stopped') return 'stopped';
 
     if (this.#again || plan.deferred) return 'again';
     if (this.#incomplete || skip.size || questions.length || nameClashes.length || this.#report.errors.length) return 'incomplete';
@@ -210,8 +227,10 @@ class Round {
         for (const key of 'from' in action ? [action.from, action.to] : [action.key]) this.#surprising.add(key);
         return 'failed';
       }
-      this.#report.errors.push(problem);
-      return problem.code === 'sign-in' || problem.code === 'offline' ? 'stop' : 'failed';
+      const stop = problem.code === 'sign-in' || problem.code === 'offline';
+      // What stops everything is said once, not for every file that was under way.
+      if (!stop || !this.#report.errors.some((e) => e.code === problem.code)) this.#report.errors.push(problem);
+      return stop ? 'stop' : 'failed';
     }
   }
 
@@ -232,6 +251,7 @@ class Round {
         await this.#reconcile(action.key);
         return;
       case 'delete-remote':
+        await this.#expectNoText(action.key);
         await storage.delete(action.key, { ifMatch: action.ifMatch });
         await this.#forget(action.key);
         return;
@@ -259,6 +279,18 @@ class Round {
       case 'forget':
         await this.#forget(action.key);
     }
+  }
+
+  /**
+   * Notes that this device is deleting a file on the server. If that is interrupted, a file of this name that is here at
+   * the next sync has been made since, even if it has the same text, and mustn't look like one deleted elsewhere.
+   */
+  async #expectNoText(key: string): Promise<void> {
+    const record = this.#records.get(key);
+    if (!record) return;
+    const deleting = { ...record, hash: '' };
+    this.#records.set(key, deleting);
+    await this.#deps.records.put(deleting);
   }
 
   async #forget(key: string): Promise<void> {

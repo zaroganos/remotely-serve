@@ -65,6 +65,15 @@ describe.each<[string, () => Promise<RecordStore>]>([
     expect(await store.arriving()).toEqual([]);
   });
 
+  test('the restore mark is remembered, also when everything else is forgotten', async () => {
+    expect(await store.restoreMark()).toBeNull();
+    await store.setRestoreMark('');
+    expect(await store.restoreMark()).toBe('');
+    await store.setRestoreMark('mark');
+    await store.clear();
+    expect(await store.restoreMark()).toBe('mark');
+  });
+
   test('undecided files are remembered', async () => {
     expect(await store.undecided()).toEqual([]);
     await store.setUndecided(['a', 'b']);

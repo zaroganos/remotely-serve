@@ -19,6 +19,7 @@ export interface RemoteEntry {
 /** What this device remembers about a file from its last successful sync. */
 export interface FileRecord {
   key: string;
+  /** Of the text both sides had. Empty while this device is deleting the file on the server. */
   hash: string;
   size: number;
   mtime: number;
@@ -93,7 +94,10 @@ export interface LocalFiles {
   /** The complete listing, or a throw. A file missing from it counts as deleted. */
   list(): Promise<LocalStat[]>;
   read(key: string): Promise<{ bytes: Uint8Array; stat: LocalStat }>;
-  /** `expectHash: null` means the file must not exist yet. Throws `changed` when the condition fails. */
+  /**
+   * `expectHash: null` means the file must not exist yet. Throws `changed` when the condition fails. Nothing may come
+   * between checking and writing: someone may be typing.
+   */
   write(key: string, bytes: Uint8Array, options: { mtime: number; expectHash: string | null }): Promise<LocalStat>;
   move(from: string, to: string): Promise<void>;
   trash(key: string, options: { expectHash: string }): Promise<void>;
@@ -121,7 +125,11 @@ export interface RecordStore {
   arriving(): Promise<Arrival[]>;
   putArriving(arrival: Arrival): Promise<void>;
   removeArriving(key: string): Promise<void>;
+  /** Forgets everything but the restore mark. */
   clear(): Promise<void>;
+  /** The mark of the last listing. `null` before the first one. */
+  restoreMark(): Promise<string | null>;
+  setRestoreMark(mark: string): Promise<void>;
   /** Renames made on this device that the server doesn't know about yet, oldest first. */
   renames(): Promise<Rename[]>;
   addRename(rename: Rename): Promise<void>;

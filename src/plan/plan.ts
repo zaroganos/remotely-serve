@@ -181,7 +181,7 @@ function rekey<T extends { key: string }>(map: Map<string, T>, from: string, to:
 }
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const isRemoval = (action: Action): boolean => action.do === 'delete-local' || action.do === 'delete-remote' || action.do === 'forget';
+export const isRemoval = (action: Action): boolean => action.do === 'delete-local' || action.do === 'delete-remote' || action.do === 'forget';
 
 /**
  * Holds files whose names can't exist side by side. If one of them is being removed, that happens now and the others

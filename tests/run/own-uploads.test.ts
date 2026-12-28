@@ -125,6 +125,31 @@ test('a crash while following a rename does not turn it back into the old name',
   }
 });
 
+describe('after a delete that was interrupted', () => {
+  beforeEach(async () => {
+    for (const key of ['n.md', 'other.md']) a.create(key, key);
+    await settle();
+    a.remove('n.md');
+  });
+  test.each([['done', { loseReplyAfter: (_n: number, what: string) => what === 'delete' }], ['not done', { failBefore: (_n: number, what: string) => what === 'delete' }]])(
+    'and was %s, a note made again with the same text stays',
+    async (_name, faults) => {
+      await a.sync(server.client(faults));
+      a.create('n.md', 'n.md');
+      await settle();
+      expectEverywhere({ 'n.md': 'n.md', 'other.md': 'other.md' });
+    },
+  );
+  test.each([['done', { loseReplyAfter: (_n: number, what: string) => what === 'delete' }], ['not done', { failBefore: (_n: number, what: string) => what === 'delete' }]])(
+    'and was %s, the note is gone in the end',
+    async (_name, faults) => {
+      await a.sync(server.client(faults));
+      await settle();
+      expectEverywhere({ 'other.md': 'other.md' });
+    },
+  );
+});
+
 describe('a new ETag without a new text', () => {
   /** Servers do this, for example when they rescan a folder. */
   const touch = (key: string): void => {
